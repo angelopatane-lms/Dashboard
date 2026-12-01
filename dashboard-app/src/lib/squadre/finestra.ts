@@ -391,6 +391,43 @@ export async function dalFoglio(da: string, a: string): Promise<DalFoglio> {
     if (nome && !perNome.has(nome)) perNome.set(nome, id);
   }
 
+  /*
+   * CHI NON E' PIU' NEL FOGLIO SI CERCA NELL'ANAGRAFICA.
+   *
+   * Il foglio "Hubspot User List" si pulisce da solo quando una persona viene
+   * disattivata su HubSpot, e dice chi lavora ADESSO. Ma il foglio Operatori
+   * conserva le righe di ieri, e per attaccarle a qualcuno serve il suo id:
+   * senza, la riga veniva scartata e le chiamate di chi se n'e' andato
+   * sparivano anche dai giorni in cui le aveva fatte davvero. Non solo da
+   * domani: la fotografia della notte rifa' trenta giorni, quindi un'uscita
+   * di oggi cancellava il mese appena passato.
+   *
+   * L'ANAGRAFICA E' LA TABELLA `proprietario`, la stessa da cui la Dashboard
+   * ricava i nomi, e comprende gli utenti disattivati: e' il motivo per cui
+   * la' lo storico di chi e' uscito resta in piedi. Qui serviva la stessa
+   * rete.
+   *
+   * IL FOGLIO VINCE SEMPRE: si riempie solo quello che manca (`has`), cosi'
+   * un omonimo ancora in forza non si prende le righe di chi e' uscito. A
+   * parita' di nome il foglio e' la fonte piu' precisa, perche' dice chi
+   * lavora oggi.
+   *
+   * SE IL DATABASE NON RISPONDE si va avanti col solo foglio: e' una rete di
+   * sicurezza per le righe vecchie, non vale far saltare tutta la fotografia.
+   */
+  try {
+    const db = getDb();
+    const { rows } = await db.query<{ id: string; nome: string }>(
+      `SELECT id::text AS id, nome FROM proprietario WHERE nome IS NOT NULL`
+    );
+    for (const r of rows) {
+      const nome = chiaveNome(r.nome);
+      if (nome && !perNome.has(nome)) perNome.set(nome, r.id);
+    }
+  } catch {
+    // Si prosegue con il solo foglio.
+  }
+
   const giorni: Record<string, Record<string, VociFoglio>> = {};
   for (const r of righeOperatori) {
     const g = dataFoglio((r["Data"] ?? "").toString());
