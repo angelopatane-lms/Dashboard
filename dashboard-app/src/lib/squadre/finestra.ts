@@ -69,6 +69,7 @@
  * accensione, non a query.
  */
 import { getDb } from "@/lib/db";
+import { latenzaPerSerie, type LatenzaSerie } from "@/lib/squadre/latenza-serie";
 import { fetchCsv } from "@/lib/csv";
 import { chiaveNome } from "@/lib/nomi";
 import { PIPELINE_HT, FASE, estremiRoma, sfoglia } from "@/lib/report/giornaliero";
@@ -148,6 +149,16 @@ export type Voci = {
    */
   latenzaMinuti: number;
   latenzaGiorni: number;
+  /**
+   * LA STESSA ATTESA, MA DIVISA PER SERIE A E SERIE B, e ricostruita dal CRM
+   * invece che letta dal foglio: il foglio non sa di che serie sia un lead.
+   * Chiave: la categoria prodotto ("REM", "MBE MKTG", ...), cosi' chi legge
+   * pesca quella della squadra che sta mostrando. Vedi `latenza-serie.ts`.
+   *
+   * MANCA DOVE NON C'E' NIENTE: un giorno senza chiamate su lead categorizzati
+   * non porta la chiave, e la pagina mostra un trattino. Assente non e' zero.
+   */
+  latenzaSerie?: LatenzaSerie;
   /** Appuntamenti fissati: sempre a chi ha fissato, in tutte e due le tabelle. */
   appuntamenti: number;
   /** Tabella Setter: consulenze nate dai suoi appuntamenti, e suoi no show. */
@@ -627,6 +638,26 @@ export async function calcolaFinestra(
     // tutte le squadre in una volta, che e' il danno peggiore del danno che
     // stiamo evitando.
     racconta(`  foglio utenti non letto: ${e instanceof Error ? e.message : String(e)}`);
+  }
+
+  // 6. L'ATTESA PRIMA DELLA PRIMA CHIAMATA, divisa per serie A e serie B.
+  //    Non viene dal foglio - il foglio non sa di che serie sia un lead - ma
+  //    dal CRM: vedi `latenza-serie.ts`. Se fallisce si va avanti lo stesso:
+  //    e' una colonna in piu' su due riquadri, non vale far saltare tutta la
+  //    fotografia della notte.
+  try {
+    const perSerie = await latenzaPerSerie(token, da, a, racconta);
+    let messe = 0;
+    for (const [giorno, perPersona] of Object.entries(perSerie)) {
+      for (const [id, categorie] of Object.entries(perPersona)) {
+        const v = voce(giorno, id);
+        v.latenzaSerie = categorie;
+        messe += 1;
+      }
+    }
+    racconta(`  attese per serie: ${messe} righe persona/giorno`);
+  } catch (e) {
+    racconta(`  attese per serie non calcolate: ${e instanceof Error ? e.message : String(e)}`);
   }
 
   return {
