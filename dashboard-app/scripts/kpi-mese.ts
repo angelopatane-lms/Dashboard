@@ -9,6 +9,7 @@
  * Le quattro opzioni sono i "Totale complessivo" della Dashboard (periodo "Mese
  * Scorso"): chiamate, appuntamenti e connessioni sono advisor + setter, le
  * consulenze solo advisor. Senza, G, I, J, K e N restano vuote.
+ * Ci mette un paio di minuti: rilancia kpi-settimanale.ts sul mese intero.
  *
  * PERCHE' LA DASHBOARD SI LEGGE E NON SI RICALCOLA. Le sue tabelle mettono
  * insieme il foglio Operatori e tre correzioni da HubSpot nel browser:
@@ -16,12 +17,19 @@
  *
  * LE TRE FONTI, decise con Angelo il 3 novembre 2026 sulla riga di ottobre:
  *
- *   B-F, H, L, M, O, Q   somma delle righe di KPI SETTIMANALI del mese (le
- *                        settimane il cui giovedi' cade nel mese, come la
- *                        colonna "Mese" del foglio): si rilancia
- *                        kpi-settimanale.ts su ognuna. NON e' il mese di
- *                        calendario: per ottobre 2026 e' 28/09-01/11.
+ *   B-F, H, L, M, O, Q   kpi-settimanale.ts lanciato UNA volta sul mese di
+ *                        calendario (dal 1° all'ultimo), con le stesse regole
+ *                        della riga settimanale: senza ICMD, senza D.A.
  *   G, I, J, K, N        Dashboard, vedi sopra.
+ *
+ * FINO AL 1/12/2026 B-Q ERANO LA SOMMA DELLE SETTIMANE col giovedi' nel mese
+ * (novembre 2026 = 02/11-29/11), per far tornare il mese con le righe
+ * settimanali. Il CEO ha confrontato la spesa con la Dashboard (mese di
+ * calendario) e non tornava; in piu' R-AD e G-N erano gia' sul mese di
+ * calendario, e la riga mescolava due periodi. Angelo ha deciso il mese di
+ * calendario. Prezzo: il mese non e' piu' la somma delle righe settimanali, e
+ * i LEAD UNICI del mese sono unici sul mese (un lead tornato in due settimane
+ * conta una volta), quindi sotto la somma delle settimane.
  *   R-AD                 Boom del mese di calendario con proprietario nel team
  *                        Advisor: e' il totale BOOM della tabella Advisor
  *                        (ottobre 2026: 286.477,92, uguale al centesimo).
@@ -71,9 +79,9 @@ function opzione(nome: string): number | null {
 
 const numero = (s: string | undefined) => Number((s ?? "").replace("%", "").replace(",", ".")) || 0;
 
-/** Le righe della tabella stampata da kpi-settimanale.ts: colonna -> valore. */
-function settimana(lunedi: string): Map<string, string> {
-  const out = execSync(`npx tsx scripts/kpi-settimanale.ts ${lunedi}`, {
+/** Le righe della tabella stampata da kpi-settimanale.ts sul periodo: colonna -> valore. */
+function periodo(da: string, a: string): Map<string, string> {
+  const out = execSync(`npx tsx scripts/kpi-settimanale.ts ${da} ${a}`, {
     cwd: process.cwd(),
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"]
@@ -83,7 +91,7 @@ function settimana(lunedi: string): Map<string, string> {
     if (!/^ {2}[A-Z]{1,2} /.test(riga)) continue;
     celle.set(riga.slice(2, 5).trim(), riga.slice(49).trim());
   }
-  if (!celle.has("AA")) throw new Error(`kpi-settimanale.ts ${lunedi} non ha stampato la tabella`);
+  if (!celle.has("AA")) throw new Error(`kpi-settimanale.ts ${da} ${a} non ha stampato la tabella`);
   return celle;
 }
 
@@ -147,24 +155,16 @@ async function proprietari(token: string): Promise<Map<string, string>> {
   const token = process.env.HUBSPOT_PRIVATE_APP_TOKEN;
   if (!token) throw new Error("HUBSPOT_PRIVATE_APP_TOKEN non impostata");
 
-  // LE SETTIMANE DEL MESE: quelle col giovedi' dentro il mese.
-  const lunedi: string[] = [];
-  let l = piuGiorni(da, -((new Date(`${da}T12:00:00Z`).getUTCDay() + 6) % 7));
-  if (piuGiorni(l, 3) < da) l = piuGiorni(l, 7);
-  for (; piuGiorni(l, 3) <= a; l = piuGiorni(l, 7)) lunedi.push(l);
-
-  const sett: Array<Map<string, string>> = [];
-  for (const x of lunedi) {
-    console.error(`settimana del ${x}...`);
-    sett.push(settimana(x));
-  }
-  const somma = (col: string) => sett.reduce((s, c) => s + numero(c.get(col)), 0);
-  const mktg = somma("AA");
-  const leads = somma("AB");
-  const unici = somma("AE");
-  const risposte = somma("AL");
-  const appProcessati = somma("AO");
-  const venditeSett = somma("AT");
+  // B-Q SUL MESE DI CALENDARIO, in una passata sola.
+  console.error(`periodo ${da} - ${a}...`);
+  const p = periodo(da, a);
+  const col = (c: string) => numero(p.get(c));
+  const mktg = col("AA");
+  const leads = col("AB");
+  const unici = col("AE");
+  const risposte = col("AL");
+  const appProcessati = col("AO");
+  const venditeSett = col("AT");
 
   // BOOM DEL MESE.
   const db = getDb();
@@ -251,8 +251,7 @@ async function proprietari(token: string): Promise<Map<string, string>> {
 
   const ita = (d: string) => d.split("-").reverse().join("/");
   console.log(`\n=== KPI MESE - ${mese} ===`);
-  console.log(`  Boom: ${ita(da)} - ${ita(a)}`);
-  console.log(`  Settimane sommate: ${lunedi.map((x) => `${ita(x)}-${ita(piuGiorni(x, 6))}`).join(", ")}\n`);
+  console.log(`  Periodo (B-Q e Boom): ${ita(da)} - ${ita(a)}, mese di calendario\n`);
   for (const [col, nome, valore] of celle) console.log(`  ${col.padEnd(3)} ${nome.padEnd(36)} ${valore}`);
   console.log(`\n  Esclusi i Boom D.A. degli Advisor: ${n(da_esclusi)} di incassato (AC + questo = totale BOOM della Dashboard)`);
   if (chiamate === null) console.log("\n  G, I, J, K, N vuote: mancano i totali della Dashboard (--chiamate ecc.)");

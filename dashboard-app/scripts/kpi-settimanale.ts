@@ -4,6 +4,7 @@
  * COME SI LANCIA
  *   npx tsx scripts/kpi-settimanale.ts                 la settimana scorsa (lun-dom)
  *   npx tsx scripts/kpi-settimanale.ts 2026-10-12      la settimana che comincia quel lunedi'
+ *   npx tsx scripts/kpi-settimanale.ts 2026-11-01 2026-11-30   un periodo qualsiasi (lo usa kpi-mese.ts)
  *
  * PERCHE' NON UN CRON SU VERCEL, come il report giornaliero: il piano Hobby fa
  * partire i cron con un margine fino a un'ora e ci ha gia' fatto perdere tre
@@ -17,6 +18,7 @@
  * puo' fidare.
  *
  *   MKTG Totale          spesa Ads senza ICMD          esatto (17.957,15 vs 17.957)
+ *                        (dal 01/12/2026 anche senza la categoria "Altro")
  *   RISPOSTE             connessioni senza ICMD        entro l'1% su 4 settimane
  *   Appuntamenti         nate, con spesa, senza Eventi entro il 13%
  *   VENDITE / INCASSATO  chiusure Boom senza ICMD      esatto (10 e 40.100)
@@ -46,6 +48,7 @@ import {
   SQL_JOIN_BASE
 } from "../src/lib/campagne";
 import { costruisciQuery } from "../src/lib/queryConversioni";
+import { guessCategoria } from "../src/lib/campaignCategory";
 
 const HUBSPOT = "https://api.hubapi.com";
 const BOOM = "2-130365112";
@@ -93,7 +96,13 @@ async function campagneConSpesa(db: ReturnType<typeof getDb>, da: string, a: str
   for (const r of spesa) {
     const n = r.campagna.trim().toLowerCase();
     if (n.includes("icmd") || RE_DA_CAMPAGNA.test(n)) continue;
-    euro += r.spesa;
+    // NIENTE SPESA "Altro", come la Dashboard (deciso da Angelo il 01/12/2026):
+    // campagne senza codice di prodotto, cioe' selezione del personale
+    // (lms_hr_selezione_venditori), notorieta' ("Copertura - Volti LMS") e
+    // simili. A novembre 2026 erano 1.132,66 euro oltre ai D.A. Fino alla
+    // settimana 47 compresa le righe le hanno dentro (la 48 e' stata rifatta). Esce solo la spesa: lead,
+    // risposte e appuntamenti di queste campagne restano dove stavano.
+    if (guessCategoria(n) !== "Altro") euro += r.spesa;
     if (r.spesa <= 0) continue;
     let id = perNome.get(n);
     if (id === undefined) {
@@ -222,7 +231,9 @@ const PROGRAMMI = `(SELECT lower(nome) FROM utente_team_adesso WHERE team_nome =
 
 (async () => {
   const da = process.argv[2] ?? lunediScorso();
-  const a = piuGiorni(da, 6);
+  // UNA FINE DIVERSA DA DOMENICA serve a kpi-mese.ts, che dal 01/12/2026 chiede
+  // il mese di calendario intero (01-30/11) e non piu' la somma delle settimane.
+  const a = /^\d{4}-\d{2}-\d{2}$/.test(process.argv[3] ?? "") ? process.argv[3] : piuGiorni(da, 6);
   const token = process.env.HUBSPOT_PRIVATE_APP_TOKEN;
   if (!token) {
     console.error("HUBSPOT_PRIVATE_APP_TOKEN non impostata");
