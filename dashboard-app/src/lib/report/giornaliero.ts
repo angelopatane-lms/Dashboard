@@ -114,8 +114,14 @@ const CHIUSURE = new Set(["Quota unica", "Acconto"]);
  * comunque: una variabile che manca in produzione e' il motivo per cui il
  * report non arrivo' per tre mattine.
  */
-const BIGLIETTI_BASE = 244;
-const BIGLIETTI_BASE_AL = "2026-10-19";
+//
+// DALL'11 DICEMBRE 2026 NON PIU' (deciso da Angelo): la base di 244 era il conteggio
+// di ICMD 14, e il report continuava a sommarci ogni Boom ICMD pagato dopo, di
+// qualsiasi edizione. Ora il totale e' la somma dei contratti ICMD (Quota unica o
+// Acconto) con il campo edizione uguale a quella in vendita, senza base: il campo
+// lo scrive l'app dei Boom con le finestre del foglio Edizioni. Quando parte la
+// vendita della 16 si cambia EDIZIONE_ICMD (o REPORT_ICMD_EDIZIONE nell'ambiente).
+const EDIZIONE_ICMD = "15";
 
 export type Blocco = {
   daSvolgere: number;
@@ -398,17 +404,18 @@ export async function reportDelGiorno(opzioni: {
   data?: string;
   /** Il sotto-team di ciascuno, per nome normalizzato: serve a dividere setter e chatter. */
   sottoTeam?: Record<string, string>;
-  /** Il conteggio a mano dei biglietti ICMD paganti, e il giorno a cui si ferma. */
-  bigliettiBase?: number;
-  bigliettiBaseAl?: string;
+  /** L'edizione ICMD di cui si contano i biglietti paganti (default EDIZIONE_ICMD). */
+  edizioneIcmd?: string;
   /** Gli assegnati e le chiamate ICMD di ieri, se chi chiama li ha gia'. */
   icmd?: { assegnati: number | null; chiamate: number | null; risposte: number | null };
 }): Promise<ReportGiornaliero> {
   const { token } = opzioni;
   const data = opzioni.data ?? ieriRoma();
   const { da, a } = estremiRoma(data);
-  const bigliettiBase = opzioni.bigliettiBase ?? BIGLIETTI_BASE;
-  const bigliettiBaseAl = opzioni.bigliettiBaseAl ?? BIGLIETTI_BASE_AL;
+  const edizioneIcmd = (opzioni.edizioneIcmd ?? EDIZIONE_ICMD).trim();
+  // Nessuna base contata a mano per l'edizione in vendita: si parte da zero.
+  const bigliettiBase = 0;
+  const bigliettiBaseAl = "";
 
   // 1. GLI APPUNTAMENTI FISSATI IERI: trattative nate ieri nella pipeline
   //    "Appuntamenti (High Ticket)", e SOLO I PRIMI APPUNTAMENTI.
@@ -533,13 +540,16 @@ export async function reportDelGiorno(opzioni: {
   //
   // SE IL GIORNO E' DENTRO LA BASE non si chiede niente a HubSpot: la base lo
   // contiene gia', e sommarci qualcosa lo conterebbe due volte.
-  const dalMs = mezzanotteRoma(giornoDopo(bigliettiBaseAl));
-  const biglietti = dalMs >= a ? [] : await sfoglia(token, BOOM, [
-    { propertyName: "data_di_pagamento", operator: "GTE", value: String(dalMs) },
+  // Dall'11/12/2026: solo l'edizione in vendita (vedi EDIZIONE_ICMD), pagati fino a fine giornata.
+  const biglietti = await sfoglia(token, BOOM, [
+    { propertyName: "edizione", operator: "EQ", value: edizioneIcmd },
     { propertyName: "data_di_pagamento", operator: "LT", value: String(a) }
   ], ["prodotto", "tipologia_di_incasso", "edizione"]);
   const pagantiIcmd = biglietti.filter(
-    (b) => eIcmd(b.properties.prodotto) && CHIUSURE.has((b.properties.tipologia_di_incasso ?? "").trim())
+    (b) =>
+      eIcmd(b.properties.prodotto) &&
+      CHIUSURE.has((b.properties.tipologia_di_incasso ?? "").trim()) &&
+      (b.properties.edizione ?? "").trim() === edizioneIcmd
   );
   const conEdizione = pagantiIcmd.filter((b) => (b.properties.edizione ?? "").trim());
 

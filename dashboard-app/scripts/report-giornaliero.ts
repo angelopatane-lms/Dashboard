@@ -75,8 +75,7 @@ async function mandaSlack(testo: string, token: string, a: string): Promise<bool
     token,
     data,
     sottoTeam: team?.sottoTeam,
-    bigliettiBase: Number(process.env.REPORT_BIGLIETTI_BASE) || undefined,
-    bigliettiBaseAl: process.env.REPORT_BIGLIETTI_BASE_AL || undefined
+    edizioneIcmd: process.env.REPORT_ICMD_EDIZIONE || undefined
   });
 
   const testo = messaggio(r);

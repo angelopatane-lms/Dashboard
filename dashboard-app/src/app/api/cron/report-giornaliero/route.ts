@@ -142,8 +142,8 @@ export async function GET(req: NextRequest) {
       // IL VALORE NEL CODICE E' IL PADRONE, le variabili sono una scorciatoia
       // per correggere il conteggio senza ripubblicare. Se mancano, il report
       // esce comunque: una variabile assente non deve fermarlo.
-      bigliettiBase: Number(process.env.REPORT_BIGLIETTI_BASE) || undefined,
-      bigliettiBaseAl: process.env.REPORT_BIGLIETTI_BASE_AL || undefined
+      // I biglietti ICMD paganti sono quelli dell'edizione in vendita (11/12/2026).
+      edizioneIcmd: process.env.REPORT_ICMD_EDIZIONE || undefined
     });
     const testo = messaggio(r);
     const esito = await mandaSlack(testo, slack, primo);
