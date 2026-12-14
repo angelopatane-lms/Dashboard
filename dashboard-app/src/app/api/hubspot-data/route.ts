@@ -59,6 +59,9 @@ export type RawBoomRecord = {
   /** true se quel contatto, su quella campagna, era stato assegnato subito.
    *  Deciso dal CONTATTO e non dal nome campagna: vedi calcolaInstant(). */
   instant: boolean;
+  /** Gli eventi dal vivo a cui era presente la persona che ha pagato: "ICMD
+   *  14", "Donna Leader 1". Vedi aggiungiPresenze(). */
+  eventi?: string[];
 };
 
 export type RawDealRecord = {
@@ -196,6 +199,48 @@ async function calcolaInstant(records: RawBoomRecord[]): Promise<void> {
 }
 
 /**
+ * SEGNA GLI INCASSI DI CHI ERA A UN EVENTO DAL VIVO.
+ *
+ * Serve alla vista "In Presenza" della tabella Campagne, dove le righe non
+ * sono campagne ma edizioni: "ICMD 14", "Donna Leader 1".
+ *
+ * NON SI PUO' USARE IL NOME DELLA CAMPAGNA. "icmd_14_presenti" sta in
+ * `id_campagna_track`, che e' una copia di `id_campagna_refresh` congelata
+ * quando l'incasso e' nato: se nel frattempo la persona aveva riconvertito su
+ * una campagna REM, l'incasso porta scritto REM e dalla riga dell'evento
+ * sparisce. Misurato su dicembre 2026: 16 incassi su 249, per circa 15.000
+ * euro, finivano sotto "coaching_da_zero", "marketing_senza_soldi", "social" e
+ * altre otto campagne. La presenza invece sta in una casella che non si
+ * sovrascrive.
+ *
+ * Costa una sola query, sugli incassi gia' letti. Se il database non risponde
+ * la vista resta vuota, ma la pagina carica lo stesso.
+ */
+async function aggiungiPresenze(records: RawBoomRecord[]): Promise<void> {
+  const ids = [...new Set(records.map((r) => r.contact_id).filter((x): x is number => Boolean(x)))];
+  if (!ids.length) return;
+  try {
+    const { rows } = await getDb().query<{ contatto_id: string; evento: string }>(
+      `SELECT contatto_id, evento FROM presenza_evento WHERE contatto_id = ANY($1::bigint[])`,
+      [ids]
+    );
+    const per = new Map<string, string[]>();
+    for (const r of rows) {
+      const k = String(r.contatto_id);
+      const lista = per.get(k) ?? [];
+      lista.push(r.evento);
+      per.set(k, lista);
+    }
+    for (const r of records) {
+      const lista = r.contact_id ? per.get(String(r.contact_id)) : undefined;
+      if (lista?.length) r.eventi = lista;
+    }
+  } catch (err) {
+    console.error("[hubspot-data] presenze non disponibili:", err instanceof Error ? err.message : err);
+  }
+}
+
+/**
  * Completa il setter degli incassi che non lo portano scritto, risalendo alla
  * trattativa da cui nascono.
  *
@@ -259,6 +304,7 @@ export async function GET(req: NextRequest) {
     const ownerMap = await nomiPerRotta(token);
     const boomRecords = await fetchBoomRecords(token, fromMs, toMs, ownerMap);
     await calcolaInstant(boomRecords);
+    await aggiungiPresenze(boomRecords);
     await completaSetter(boomRecords, ownerMap);
     const uniqueOperatori = [...new Set(boomRecords.map((r) => r.operatore || "(empty)"))].slice(0, 8);
     const uniqueTipologie = [...new Set(boomRecords.map((r) => r.tipologia_di_incasso || "(empty)"))];

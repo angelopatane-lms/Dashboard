@@ -289,10 +289,25 @@ export const SUFFISSO_INSTANT = "_test_instant";
  */
 export type Formato = "evergreen" | "live" | "non_marcate";
 
-export const FORMATI: Array<{ label: string; value: Formato }> = [
+/**
+ * "IN PRESENZA" NON E' UN FORMATO: E' UN'ALTRA TABELLA.
+ *
+ * Sta in questo menu perche' e' li' che si sceglie come la gente e' arrivata,
+ * ma non filtra le righe delle campagne: le sostituisce con una riga per ogni
+ * evento dal vivo - "ICMD 14", "Donna Leader 1" - costruita su chi a
+ * quell'evento c'era davvero. Vedi CampaignsDashboard e
+ * /api/campagne-presenze.
+ *
+ * Non entra in `Formato` perche' nessuna campagna ha questo formato: non si
+ * deduce da un nome, si legge da una casella sul contatto.
+ */
+export const FORMATO_PRESENZE = "in_presenza";
+
+export const FORMATI: Array<{ label: string; value: Formato | typeof FORMATO_PRESENZE }> = [
   { label: "Evergreen", value: "evergreen" },
   { label: "Live", value: "live" },
-  { label: "Altre", value: "non_marcate" }
+  { label: "Altre", value: "non_marcate" },
+  { label: "In Presenza", value: FORMATO_PRESENZE }
 ];
 
 /** Le parole che identificano un evento dal vivo. */

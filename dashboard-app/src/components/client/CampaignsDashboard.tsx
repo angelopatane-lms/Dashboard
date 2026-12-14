@@ -11,6 +11,7 @@ import {
   FORMATI,
   formatoCampagna,
   leggiVariante,
+  FORMATO_PRESENZE,
   SUFFISSO_INSTANT,
   VARIANTE_DEFAULT,
   VARIANTI,
@@ -38,6 +39,7 @@ import type { CampaignConversionRow } from "@/app/api/campaign-conversions/route
 import type { RawBoomRecord } from "@/app/api/hubspot-data/route";
 import type { CampaignTrattativeRow } from "@/app/api/campaign-trattative/route";
 import type { CampaignChiamateRow } from "@/app/api/campaign-chiamate/route";
+import type { CampagnaPresenzaRow } from "@/app/api/campagne-presenze/route";
 import { CHIUSURE_TIPOLOGIE, BOOM_TIPOLOGIE } from "@/lib/hubspotRegole";
 
 
@@ -58,6 +60,12 @@ const TIPOLOGIE = [
   { label: "Con Vendita", value: "con_vendita" },
   { label: "Con Spesa e Vendita", value: "con_spesa_e_vendita" }
 ];
+
+// "ICMD 14" -> "ICMD", "Donna Leader 1" -> "Donna Leader": la famiglia fa da
+// categoria, l'etichetta intera fa da campagna.
+function famigliaEvento(evento: string): string {
+  return evento.trim().replace(/\s+\d+$/, "") || evento.trim();
+}
 
 // Le righe della tabella Ads rappresentano SOLO le campagne tecniche
 // realmente presenti nella colonna "Campagna" del foglio Ads-spesa (non le
@@ -183,6 +191,29 @@ export default function CampaignsDashboard({
   // lui ha l'elenco delle campagne. Vedi /api/campaign-ads.
   const [varianti, setVarianti] = useState<MappaVarianti>({});
   const fetchedAdsRangeRef = useRef<{ from: string; to: string } | null>(null);
+
+  // Chi era agli eventi dal vivo. Si chiede solo quando la vista serve: la
+  // tabella normale non la usa, e sono quattro JOIN su tutto lo storico.
+  const [presenze, setPresenze] = useState<CampagnaPresenzaRow[]>([]);
+  // Il menu che a schermo si chiama "Tipologia" e' il filtro formato: la voce
+  // "In Presenza" vive li', accanto a Evergreen e Live.
+  const inPresenza = (filters.formato ?? "").split(",").includes(FORMATO_PRESENZE);
+
+  useEffect(() => {
+    if (!inPresenza) return;
+    const from = filters.from ?? defaultFrom;
+    const to = filters.to ?? defaultTo;
+    let vivo = true;
+    fetch(`/api/campagne-presenze?from=${from}&to=${to}`)
+      .then((r) => r.json())
+      .then((data: { rows?: CampagnaPresenzaRow[] }) => {
+        if (vivo) setPresenze(data.rows ?? []);
+      })
+      .catch(console.error);
+    return () => {
+      vivo = false;
+    };
+  }, [inPresenza, filters.from, filters.to, defaultFrom, defaultTo]);
 
   useEffect(() => {
     const currentFrom = filters.from ?? defaultFrom;
@@ -407,6 +438,69 @@ export default function CampaignsDashboard({
     return map;
   }, [boomRecords, consulenze, chiamate, variante, varianti]);
 
+  // GLI STESSI NUMERI, MA PER EVENTO invece che per campagna.
+  //
+  // Telefonate, appuntamenti e consulenze arrivano gia' aggregati da
+  // /api/campagne-presenze. Gli incassi no: quelli stanno negli stessi record
+  // che alimentano la tabella normale, e si smistano col campo `eventi`, che
+  // la rotta HubSpot riempie leggendo la presenza del contatto che ha pagato.
+  //
+  // CHI ERA A DUE EDIZIONI CONTA IN ENTRAMBE le righe: e' una persona sola che
+  // e' stata a due eventi, e nasconderla sotto uno dei due sarebbe arbitrario.
+  // La somma della colonna quindi non e' il totale di cassa - lo stesso vale
+  // per le telefonate - e a dicembre 2026 riguarda 26 persone su 6.415.
+  const funnelPresenze = useMemo(() => {
+    const map = new Map<string, FunnelCampagna>();
+    const prendi = (evento: string) => {
+      const k = evento.trim().toLowerCase().replace(/\s+/g, " ");
+      const cur = map.get(k) ?? { appuntamenti: 0, chiusure: 0, importo: 0, consulenze: 0, noShow: 0, chiamate: 0, connessioni: 0 };
+      map.set(k, cur);
+      return cur;
+    };
+    for (const r of presenze) {
+      const cur = prendi(r.evento);
+      cur.chiamate += r.chiamate;
+      cur.connessioni += r.connessioni;
+      cur.appuntamenti += r.appuntamenti;
+      cur.consulenze += r.consulenze;
+      cur.noShow += r.no_show;
+    }
+    for (const r of boomRecords ?? []) {
+      for (const evento of r.eventi ?? []) {
+        const cur = prendi(evento);
+        if (CHIUSURE_TIPOLOGIE.has(r.tipologia_di_incasso)) cur.chiusure += 1;
+        if (BOOM_TIPOLOGIE.has(r.tipologia_di_incasso)) cur.importo += r.importo;
+      }
+    }
+    return map;
+  }, [presenze, boomRecords]);
+
+  // Le righe della vista "In Presenza": una per evento, con la famiglia come
+  // categoria. Spesa zero perche' un evento non e' una campagna comprata, e
+  // Lead Generati sono le persone che c'erano - un numero che non dipende dal
+  // periodo scelto, perche' l'evento e' successo una volta sola.
+  const righePresenze = useMemo<CampaignAdsRow[]>(() => {
+    const righe = presenze.map((r) => ({
+      categoria: famigliaEvento(r.evento),
+      campagna: r.evento,
+      spesa: 0,
+      leadGenerati: r.presenti,
+      leadUnici: 0
+    }));
+    // L'ordine alfabetico qui non serve a niente: metterebbe la decima
+    // edizione prima dell'ottava. Si ordina per famiglia - la piu' numerosa in
+    // cima - e dentro ciascuna per numero, dall'edizione piu' recente.
+    const peso = new Map<string, number>();
+    for (const r of righe) peso.set(r.categoria, (peso.get(r.categoria) ?? 0) + r.leadGenerati);
+    const numero = (nome: string) => Number(nome.trim().match(/([0-9]+)$/)?.[1] ?? 0);
+    return righe.sort(
+      (a, b) =>
+        (peso.get(b.categoria) ?? 0) - (peso.get(a.categoria) ?? 0) ||
+        a.categoria.localeCompare(b.categoria, "it") ||
+        numero(b.campagna) - numero(a.campagna)
+    );
+  }, [presenze]);
+
   // Il filtro "Campagna" di questa pagina mostra le Categorie dedotte dai nomi
   // delle campagne, non i singoli nomi e non le voci generiche del foglio
   // Operatori (es. "MBE SALES", "DIV COACH", "Nessuna").
@@ -528,6 +622,14 @@ export default function CampaignsDashboard({
 
 
   const campaignAdsRows = useMemo(() => {
+    // "In Presenza" non e' un filtro ma un'altra tabella: le righe sono gli
+    // eventi, e le uniche scelte che continuano a valere sono Periodo e
+    // Categoria. Spesa e formato non hanno senso su un evento dal vivo.
+    if (inPresenza) {
+      return categorieScelte.length
+        ? righePresenze.filter((r) => categorieScelte.includes(r.categoria))
+        : righePresenze;
+    }
     let rows = buildCampaignAdsRows(spesaByCampagna, conversioniByCampagna, funnelByCampagna, variante, varianti);
 
     const vuoleSpesa = filters.tipologia === "con_spesa" || filters.tipologia === "con_spesa_e_vendita";
@@ -563,8 +665,13 @@ export default function CampaignsDashboard({
     varianti,
     categorieScelte,
     filters.tipologia,
-    filters.formato
+    filters.formato,
+    inPresenza,
+    righePresenze
   ]);
+
+  // Quale funnel legge la tabella: quello per campagna o quello per evento.
+  const funnelMostrato = inPresenza ? funnelPresenze : funnelByCampagna;
 
   // L'ANDAMENTO DELLE CATEGORIE, mese per mese.
   //
@@ -675,8 +782,11 @@ export default function CampaignsDashboard({
             <CampaignAdsTable
               nomiUniti={nomiUniti}
               adsRows={campaignAdsRows}
-              campaignSummary={campaignSummaryFull}
-              funnelByCampagna={funnelByCampagna}
+              // Nella vista per evento il riepilogo del foglio Operatori non
+              // c'entra: e' indicizzato per nome campagna, e qui i nomi sono
+              // etichette di presenza.
+              campaignSummary={inPresenza ? [] : campaignSummaryFull}
+              funnelByCampagna={funnelMostrato}
             // Nella vista Instant il suffisso ce l'hanno tutte le righe: si
             // toglie dal nome scritto, e resta nell'etichetta col mouse sopra.
             senzaMarcatore={variante === "instant"}

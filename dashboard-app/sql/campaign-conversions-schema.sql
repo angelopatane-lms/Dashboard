@@ -1012,3 +1012,28 @@ CREATE TABLE IF NOT EXISTS report_inviato (
   giorno date PRIMARY KEY,
   inviato_at timestamptz NOT NULL DEFAULT now()
 );
+
+
+-- CHI ERA A UN EVENTO DAL VIVO.
+--
+-- Copia locale della proprieta' contatto `presenza_eventi_dal_vivo`, una riga
+-- per persona e per evento ("ICMD 14", "Donna Leader 1"). La tiene allineata
+-- scripts/sync-presenze-evento.ts.
+--
+-- PERCHE' UNA COPIA E NON LA LETTURA DIRETTA. L'elenco dei marcati si ottiene
+-- da HubSpot con una ricerca paginata: 6.415 contatti sono 65 chiamate, che a
+-- ogni apertura di pagina non si possono fare. Qui invece le telefonate, le
+-- trattative e gli incassi si agganciano con una JOIN, come si fa gia' per le
+-- campagne.
+--
+-- NON E' LA FONTE DI VERITA': quella resta la proprieta' su HubSpot, dove la
+-- scrive il check-in. Questa tabella si puo' buttare e rifare in qualunque
+-- momento.
+CREATE TABLE IF NOT EXISTS presenza_evento (
+  contatto_id BIGINT NOT NULL,
+  evento      TEXT   NOT NULL,
+  visto_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (contatto_id, evento)
+);
+
+CREATE INDEX IF NOT EXISTS presenza_evento_evento ON presenza_evento (evento);

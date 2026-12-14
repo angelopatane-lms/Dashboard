@@ -465,8 +465,14 @@ export default function CampaignAdsTable({
       // spesa si ordina per nome: senza un criterio di spareggio l'ordine
       // dipenderebbe da come sono arrivate le righe e potrebbe cambiare fra un
       // caricamento e l'altro.
+      //
+      // I NUMERI DENTRO IL NOME CONTANO COME NUMERI: senza questo "ICMD 10" si
+      // mette davanti a "ICMD 8", e nella vista In Presenza le edizioni
+      // escono in un ordine che non e' il loro.
       rows: [...rows].sort(
-        (a, b) => b.raw.spesa - a.raw.spesa || a.campagna.localeCompare(b.campagna, "it")
+        (a, b) =>
+          b.raw.spesa - a.raw.spesa ||
+          a.campagna.localeCompare(b.campagna, "it", { numeric: true })
       ),
       totale: rows.reduce((acc, r) => addRaw(acc, r.raw), emptyRaw)
     }));
@@ -514,7 +520,7 @@ export default function CampaignAdsTable({
         // si ordina per nome, se no l'ordine cambierebbe da un giro all'altro.
         rows: g.rows
           .map((r) => ({ r, v: valore(r.raw) }))
-          .sort((a, b) => b.v - a.v || a.r.campagna.localeCompare(b.r.campagna, "it"))
+          .sort((a, b) => b.v - a.v || a.r.campagna.localeCompare(b.r.campagna, "it", { numeric: true }))
           .map((x) => x.r)
       }))
       .sort((a, b) => {

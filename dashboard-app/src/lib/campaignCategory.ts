@@ -169,6 +169,13 @@ export function nomeSenzaCategoria(campagna: string): string {
   const nome = campagna.trim();
   const minuscolo = nome.toLowerCase();
 
+  // LE ETICHETTE DEGLI EVENTI RESTANO INTERE. Nella vista "In Presenza" le
+  // righe si chiamano "ICMD 14", "Donna Leader 1": la famiglia fa da
+  // categoria, ma togliendola dal nome resterebbe il numero nudo - "14" - che
+  // da solo non dice niente. Si riconoscono dalla forma, sigla piu' numero, e
+  // dallo spazio: le campagne vere usano il trattino basso.
+  if (/^[a-z]+(\s[a-z]+)*\s[0-9]+$/.test(minuscolo)) return nome;
+
   for (const def of CATEGORY_DEFS) {
     // Le categorie riconosciute per forma del nome non tagliano niente: in
     // ICMD PRESENTI il pezzo iniziale e' il numero dell'edizione, cioe'
