@@ -407,18 +407,29 @@ export default function CampaignsDashboard({
     return map;
   }, [boomRecords, consulenze, chiamate, variante, varianti]);
 
-  // Il filtro "Campagna" di questa pagina mostra le Categorie (dedotte dalle
-  // campagne tecniche realmente presenti nel foglio Ads-spesa per il periodo
-  // caricato), non i singoli nomi di campagna e non le voci generiche del
-  // foglio Operatori (es. "MBE SALES", "DIV COACH", "Nessuna").
+  // Il filtro "Campagna" di questa pagina mostra le Categorie dedotte dai nomi
+  // delle campagne, non i singoli nomi e non le voci generiche del foglio
+  // Operatori (es. "MBE SALES", "DIV COACH", "Nessuna").
+  //
+  // LE CATEGORIE SI LEGGONO DALLE STESSE TRE FONTI DA CUI NASCONO LE RIGHE -
+  // foglio della spesa, lead e funnel - e non dal solo foglio della spesa.
+  //
+  // Prima erano solo quelle del foglio, e una categoria che nel periodo ha
+  // lead ma nessun euro di pubblicita' non si poteva selezionare pur essendo
+  // in tabella: misurato il 14 dicembre 2026, nel foglio di dicembre non c'e'
+  // nemmeno una riga "icmd", quindi mancava dal menu l'intera ICMD - e con lei
+  // "In Person", che spesa non ne ha mai avuta per costruzione.
   const categoriaOptions = useMemo(() => {
     const set = new Set<string>();
-    for (const r of adsSpendRows) {
-      const c = r.campagna.trim();
+    const aggiungi = (nome: string) => {
+      const c = nome.trim();
       // Anche i nomi con le maiuscole: senza, "Altro" sparirebbe dal filtro
       // proprio quando e' l'unica categoria che li raccoglie.
       if (c) set.add(guessCategoria(c));
-    }
+    };
+    for (const r of adsSpendRows) aggiungi(r.campagna);
+    for (const r of conversioniByCampagna.values()) aggiungi(r.campagna);
+    for (const chiave of funnelByCampagna.keys()) aggiungi(chiave);
     // "Altro" in fondo, insieme a "Nessuna": sono voci di raccolta, non linee
     // di prodotto, e in ordine alfabetico "Altro" finirebbe per primo.
     return Array.from(set).sort((a, b) => {
@@ -427,7 +438,7 @@ export default function CampaignsDashboard({
       if (aResidua !== bResidua) return aResidua ? 1 : -1;
       return a.localeCompare(b);
     });
-  }, [adsSpendRows, variante]);
+  }, [adsSpendRows, conversioniByCampagna, funnelByCampagna]);
 
   const spesaByCampagna = useMemo(() => {
     const from = filters.from ?? defaultFrom;

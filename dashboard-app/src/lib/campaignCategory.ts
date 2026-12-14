@@ -24,7 +24,16 @@
 //    ICMD.
 import { risolviAlias } from "@/lib/campagne";
 
-type CategoryDef = { label: string; contiene: string[] };
+/**
+ * Una categoria si riconosce per SOTTOSTRINGA ("contiene") oppure, quando la
+ * sottostringa non basta, per FORMA DEL NOME ("regex").
+ *
+ * La seconda serve a una sola categoria, ICMD PRESENTI, e il motivo e' che li'
+ * il numero dell'edizione sta in mezzo al nome: nessun frammento fisso prende
+ * "icmd_8_presenti" e "icmd_14_presenti" senza prendere anche
+ * "icmd_8_NON_presenti", che sono le persone opposte.
+ */
+type CategoryDef = { label: string; contiene: string[]; regex?: RegExp };
 
 const CATEGORY_DEFS: CategoryDef[] = [
   { label: "DIV COACH", contiene: ["div_coach_"] },
@@ -39,6 +48,48 @@ const CATEGORY_DEFS: CategoryDef[] = [
   { label: "MEP", contiene: ["mep_"] },
   { label: "REM", contiene: ["rem_"] },
   { label: "ADE", contiene: ["ade_"] },
+  // IN PERSON: CHI ERA ALL'EVENTO, CHE NON E' UNA CAMPAGNA DI MARKETING.
+  //
+  // "icmd_14_presenti" e le sue sorelle sono id scritti a mano su chi era
+  // all'evento: zero spesa pubblicitaria - verificato sul foglio Ads di
+  // ottobre, novembre e dicembre 2026, dove non compare una sola riga - e
+  // persone che la pubblicita' non ha portato. Dentro ICMD i loro lead e i
+  // loro incassi si sommano a quelli delle campagne vere e fanno leggere
+  // all'edizione risultati che non sono suoi.
+  //
+  // SI COMPORTA COME REM O MEP: una voce nel filtro, e sotto una riga per
+  // ciascun evento - "icmd_8_presenti", "icmd_14_presenti",
+  // "presenti_evento_donnaleader" - con i suoi numeri. Misurato il 14 dicembre
+  // 2026: ICMD 8 con 1.978 persone, 14 con 1.260, 9 con 1.011, 12 con 786, 13
+  // con 625, 10 con 86, 11 con 4 (la 11 ha i suoi presenti sulle varianti col
+  // cognome dell'advisor) e Donna Leader con 204.
+  //
+  // CI SONO SOLO I PRESENTI, non tutto quello che gira intorno a un evento:
+  // le campagne che hanno portato il pubblico - "icmd_14_workshop_ottobre",
+  // "evento_donnaleader_richiesta_informazioni" - restano nelle loro linee,
+  // che e' il posto dove si giudica la pubblicita'. Qui si guarda chi era in
+  // sala.
+  //
+  // STA PRIMA DI "ICMD", ed e' l'unica cosa che le tiene separate: vince la
+  // prima riga dell'elenco che trova corrispondenza, quindi le altre campagne
+  // "icmd_*" restano in ICMD e solo i presenti escono.
+  //
+  // PERCHE' UNA FORMA E NON UN FRAMMENTO. "_presenti" prenderebbe anche
+  // "icmd_8_NON_presenti" - 833 persone, cioe' esattamente chi all'evento non
+  // c'era - e l'elenco esplicito delle edizioni andrebbe allungato a mano alla
+  // quindicesima. La forma dice quello che serve: "icmd", il numero
+  // dell'edizione, "presenti", e poi o finisce o continua con un suffisso.
+  //
+  // IL SUFFISSO FINALE E' VOLUTO: raccoglie "icmd_11_presenti_asia" e le altre
+  // varianti col cognome di chi ha preso in carico la persona, che sono gli
+  // stessi presenti e non un'altra campagna.
+  //
+  // L'ARCHIVIO VERO DELLE PRESENZE NON E' PIU' QUESTO. Dal 14 dicembre 2026 chi
+  // era a un evento si legge dalla proprieta' contatto
+  // `presenza_eventi_dal_vivo` (6.415 contatti), che non si sovrascrive; il
+  // nome della campagna resta il modo in cui la tabella raggruppa le righe,
+  // perche' lead, telefonate e incassi arrivano tutti indicizzati per campagna.
+  { label: "In Person", contiene: [], regex: /^(icmd_?[0-9]+_presenti(_|$)|presenti_evento_)/ },
   // Unico codice che vale anche senza trattino basso: copre "icmd13_...",
   // "icmd7_..." e simili.
   { label: "ICMD", contiene: ["icmd_", "icmd"] }
@@ -93,6 +144,7 @@ export function guessCategoria(campagna: string): string {
   // "Contatto Personale" - che e' il comportamento di sempre.
 
   for (const def of CATEGORY_DEFS) {
+    if (def.regex?.test(nome)) return def.label;
     if (def.contiene.some((frammento) => nome.includes(frammento))) return def.label;
   }
   return "Altro";
@@ -118,6 +170,10 @@ export function nomeSenzaCategoria(campagna: string): string {
   const minuscolo = nome.toLowerCase();
 
   for (const def of CATEGORY_DEFS) {
+    // Le categorie riconosciute per forma del nome non tagliano niente: in
+    // ICMD PRESENTI il pezzo iniziale e' il numero dell'edizione, cioe'
+    // l'unica cosa che distingue una riga dall'altra.
+    if (def.regex?.test(minuscolo)) return nome;
     for (const frammento of def.contiene) {
       const i = minuscolo.indexOf(frammento);
       if (i < 0) continue;

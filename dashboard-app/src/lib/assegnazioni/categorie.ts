@@ -76,8 +76,17 @@ const RESPIRO_MS = 1200;
 
 const attendi = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** La categoria che l'assegnatore scarta comunque, a valle della ricerca. */
-const MAI = "ICMD";
+/**
+ * Le categorie che l'assegnatore scarta comunque, a valle della ricerca.
+ *
+ * SONO DUE PERCHE' ICMD ORA SI DIVIDE IN DUE ETICHETTE: da dicembre 2026 i
+ * presenti agli eventi - "icmd_8_presenti", "icmd_14_presenti" e le altre
+ * edizioni - stanno in una categoria loro, "In Person" (vedi
+ * campaignCategory.ts). Senza nominarla anche qui tornerebbe nel menu delle
+ * campagne preferite proprio la famiglia che questo elenco serve a tenerne
+ * fuori.
+ */
+const MAI = new Set(["ICMD", "In Person"]);
 
 /**
  * QUANTE CATEGORIE SI POSSONO SCEGLIERE PER PERSONA.
@@ -202,7 +211,7 @@ export async function categorieAssegnabili(token: string): Promise<Categoria[]> 
   // prima, o nessun elenco.
   if (qualcosaAndatoStorto) return inCaldo?.categorie ?? [];
 
-  const categorie = CATEGORIE.filter((c) => c.etichetta !== MAI && !categoriaResidua(c.etichetta))
+  const categorie = CATEGORIE.filter((c) => !MAI.has(c.etichetta) && !categoriaResidua(c.etichetta))
     .map((c) => ({
       etichetta: c.etichetta,
       frammenti: [...c.frammenti],
