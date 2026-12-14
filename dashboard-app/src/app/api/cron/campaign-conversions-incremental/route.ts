@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { eseguiSync } from "@/lib/campaignConversions/sync";
 import { sincronizzaTrattative } from "@/lib/trattative/sync";
+import { rimuoviTrattativeCancellate } from "@/lib/trattative/pulizia";
 import { sincronizzaChiamate } from "@/lib/chiamate/sync";
 import { sincronizzaProprietari } from "@/lib/proprietari";
 
@@ -51,12 +52,25 @@ export async function GET(req: NextRequest) {
   const token = process.env.HUBSPOT_PRIVATE_APP_TOKEN;
   if (!token) return NextResponse.json({ error: "HUBSPOT_PRIVATE_APP_TOKEN not set" }, { status: 500 });
 
-  const nomi = ["conversioni", "trattative", "chiamate", "proprietari"] as const;
+  // LA PULIZIA E' LA QUINTA, E STA QUI PERCHE' NESSUNA RICERCA PUO' FARLA.
+  //
+  // Le altre quattro chiedono a HubSpot che cosa e' cambiato; una trattativa
+  // cancellata non e' cambiata, non esiste, e nessuna ricerca la nomina. Senza
+  // questo passaggio la sua riga resta da noi a contare un appuntamento, una
+  // consulenza o un no-show che qualcuno ha gia' tolto dal CRM. Vedi
+  // src/lib/trattative/pulizia.ts.
+  //
+  // Gira insieme alle altre senza pestarsi i piedi: il sync riscrive solo le
+  // trattative che HubSpot gli restituisce, cioe' quelle vive, e la pulizia
+  // tocca solo quelle che HubSpot non riconosce piu'. I due insiemi non si
+  // incontrano.
+  const nomi = ["conversioni", "trattative", "chiamate", "proprietari", "pulizia"] as const;
   const esiti = await Promise.allSettled([
     eseguiSync("incrementale", token),
     sincronizzaTrattative(token, "incrementale"),
     sincronizzaChiamate(token, "incrementale"),
-    sincronizzaProprietari(token).then((n) => ({ proprietari: n }))
+    sincronizzaProprietari(token).then((n) => ({ proprietari: n })),
+    rimuoviTrattativeCancellate(token)
   ]);
 
   const risposta: Record<string, unknown> = {};
