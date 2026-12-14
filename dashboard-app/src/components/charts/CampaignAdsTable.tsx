@@ -3,7 +3,7 @@
 import { Fragment, useMemo, useState, type ReactNode } from "react";
 import type { CampaignSummary } from "@/lib/analytics";
 import { formatInt, formatEur, formatPct, formatFloat } from "@/lib/format";
-import { categoriaResidua, nomeSenzaCategoria } from "@/lib/campaignCategory";
+import { nomeSenzaCategoria, rangoCategoria } from "@/lib/campaignCategory";
 import { nomeSenzaMarcatore } from "@/lib/campagne";
 import {
   BLOCCATA,
@@ -467,7 +467,7 @@ export default function CampaignAdsTable({
       // caricamento e l'altro.
       //
       // I NUMERI DENTRO IL NOME CONTANO COME NUMERI: senza questo "ICMD 10" si
-      // mette davanti a "ICMD 8", e nella vista In Presenza le edizioni
+      // mette davanti a "ICMD 8", e nella vista In Person le edizioni
       // escono in un ordine che non e' il loro.
       rows: [...rows].sort(
         (a, b) =>
@@ -477,12 +477,14 @@ export default function CampaignAdsTable({
       totale: rows.reduce((acc, r) => addRaw(acc, r.raw), emptyRaw)
     }));
 
-    return list.sort((a, b) => {
-      const aLast = categoriaResidua(a.categoria);
-      const bLast = categoriaResidua(b.categoria);
-      if (aLast !== bLast) return aLast ? 1 : -1;
-      return b.totale.spesa - a.totale.spesa;
-    });
+    // L'ordine delle categorie e' quello del filtro (vedi rangoCategoria): i due
+    // devono coincidere, altrimenti la voce scelta in alto e la riga in tabella
+    // stanno in due posti diversi.
+    return list.sort(
+      (a, b) =>
+        rangoCategoria(a.categoria) - rangoCategoria(b.categoria) ||
+        b.totale.spesa - a.totale.spesa
+    );
   }, [adsRows, summaryByCampagna, funnelByCampagna]);
 
   // La colonna su cui si sta ordinando, dal piu' grande al piu' piccolo.
@@ -523,12 +525,11 @@ export default function CampaignAdsTable({
           .sort((a, b) => b.v - a.v || a.r.campagna.localeCompare(b.r.campagna, "it", { numeric: true }))
           .map((x) => x.r)
       }))
-      .sort((a, b) => {
-        const aUltima = categoriaResidua(a.categoria);
-        const bUltima = categoriaResidua(b.categoria);
-        if (aUltima !== bUltima) return aUltima ? 1 : -1;
-        return valore(b.totale) - valore(a.totale);
-      });
+      .sort(
+        (a, b) =>
+          rangoCategoria(a.categoria) - rangoCategoria(b.categoria) ||
+          valore(b.totale) - valore(a.totale)
+      );
   }, [groups, ordina]);
 
   const alternaOrdine = (chiave: keyof DerivedMetrics) =>

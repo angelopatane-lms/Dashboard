@@ -4,7 +4,7 @@ import { getDb } from "@/lib/db";
 /**
  * I NUMERI DI CHI ERA A UN EVENTO DAL VIVO, una riga per edizione.
  *
- * Alimenta la vista "In Presenza" della tabella Campagne: le righe non sono
+ * Alimenta la vista "In Person" della tabella Campagne: le righe non sono
  * campagne ma etichette - "ICMD 14", "ICMD 13", "Donna Leader 1" - e sotto
  * ciascuna ci sono le persone che quell'evento l'hanno fatto davvero.
  *

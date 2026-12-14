@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { CsvRow } from "@/lib/csv";
 import { applyFilters, getString, type Filters } from "@/lib/metrics";
 import { aggregateByCampagna, normalizeOperatori } from "@/lib/analytics";
-import { categoriaResidua, guessCategoria } from "@/lib/campaignCategory";
+import { categoriaResidua, CATEGORIE_FUORI_DAL_MENU, guessCategoria, rangoCategoria } from "@/lib/campaignCategory";
 import type { Variante } from "@/lib/campagne";
 import {
   chiaveCampagna,
@@ -40,6 +40,7 @@ import type { RawBoomRecord } from "@/app/api/hubspot-data/route";
 import type { CampaignTrattativeRow } from "@/app/api/campaign-trattative/route";
 import type { CampaignChiamateRow } from "@/app/api/campaign-chiamate/route";
 import type { CampagnaPresenzaRow } from "@/app/api/campagne-presenze/route";
+import type { BilancioEvento } from "@/lib/eventiBilancio";
 import { CHIUSURE_TIPOLOGIE, BOOM_TIPOLOGIE } from "@/lib/hubspotRegole";
 
 
@@ -195,16 +196,50 @@ export default function CampaignsDashboard({
   // Chi era agli eventi dal vivo. Si chiede solo quando la vista serve: la
   // tabella normale non la usa, e sono quattro JOIN su tutto lo storico.
   const [presenze, setPresenze] = useState<CampagnaPresenzaRow[]>([]);
+  const [bilancio, setBilancio] = useState<BilancioEvento[]>([]);
   // Il menu che a schermo si chiama "Tipologia" e' il filtro formato: la voce
-  // "In Presenza" vive li', accanto a Evergreen e Live.
+  // "In Person" vive li', accanto a Evergreen e Live.
   const inPresenza = (filters.formato ?? "").split(",").includes(FORMATO_PRESENZE);
+
+  // IL BILANCIO DELL'EDIZIONE NON DIPENDE DAL PERIODO, quindi si chiede una
+  // volta sola quando si entra nella vista: spesa di tutte le campagne
+  // dell'edizione e caricato di tutti i suoi banchetti, rate comprese. Le due
+  // cifre non stanno mai nello stesso mese - la pubblicita' si paga prima,
+  // l'incasso arriva dopo - e ritagliarle sul filtro vorrebbe dire mostrare
+  // sempre una delle due senza l'altra. Vedi src/lib/eventiBilancio.ts.
+  useEffect(() => {
+    if (!inPresenza) return;
+    let vivo = true;
+    fetch("/api/eventi-bilancio")
+      .then((r) => r.json())
+      .then((data: { righe?: BilancioEvento[] }) => {
+        if (vivo) setBilancio(data.righe ?? []);
+      })
+      .catch(console.error);
+    return () => {
+      vivo = false;
+    };
+  }, [inPresenza]);
+
+  // QUESTA VISTA NON GUARDA IL PERIODO, e non e' una dimenticanza.
+  //
+  // Una riga e' un'edizione, cioe' una cosa successa una volta sola: la spesa
+  // delle sue campagne, le persone che c'erano, le telefonate che sono
+  // seguite, il caricato dei suoi banchetti. Prese sul mese del filtro, le
+  // colonne si contraddicono fra loro - misurato il 14 dicembre 2026, ICMD 14
+  // mostrava 127 chiusure (quelle dell'edizione) contro 11 consulenze (quelle
+  // di dicembre) e un CR Sales del 1154%. Un rapporto fra due finestre diverse
+  // non e' un numero sbagliato per poco: e' una divisione fra cose diverse.
+  //
+  // Il 2024 come inizio copre ICMD 8, l'edizione piu' vecchia che la tabella
+  // delle presenze conosce.
+  const INIZIO_PRESENZE = "2024-01-01";
 
   useEffect(() => {
     if (!inPresenza) return;
-    const from = filters.from ?? defaultFrom;
-    const to = filters.to ?? defaultTo;
+    const to = new Date().toISOString().slice(0, 10);
     let vivo = true;
-    fetch(`/api/campagne-presenze?from=${from}&to=${to}`)
+    fetch(`/api/campagne-presenze?from=${INIZIO_PRESENZE}&to=${to}`)
       .then((r) => r.json())
       .then((data: { rows?: CampagnaPresenzaRow[] }) => {
         if (vivo) setPresenze(data.rows ?? []);
@@ -213,7 +248,7 @@ export default function CampaignsDashboard({
     return () => {
       vivo = false;
     };
-  }, [inPresenza, filters.from, filters.to, defaultFrom, defaultTo]);
+  }, [inPresenza]);
 
   useEffect(() => {
     const currentFrom = filters.from ?? defaultFrom;
@@ -465,25 +500,46 @@ export default function CampaignsDashboard({
       cur.consulenze += r.consulenze;
       cur.noShow += r.no_show;
     }
-    for (const r of boomRecords ?? []) {
-      for (const evento of r.eventi ?? []) {
-        const cur = prendi(evento);
-        if (CHIUSURE_TIPOLOGIE.has(r.tipologia_di_incasso)) cur.chiusure += 1;
-        if (BOOM_TIPOLOGIE.has(r.tipologia_di_incasso)) cur.importo += r.importo;
-      }
+    // L'IMPORTO E' IL CARICATO DELL'EVENTO, non gli incassi dei presenti.
+    //
+    // Fino al 14 dicembre 2026 questa colonna sommava tutto quello che avevano
+    // pagato nel periodo le persone state in sala - compresa la rata di un
+    // corso comprato un anno prima, e compresa due volte per chi era stato a
+    // due edizioni. Dice una cosa vera ma non confrontabile con la spesa della
+    // campagna, che e' il paragone per cui la riga esiste (Angelo, 14 dicembre
+    // 2026).
+    //
+    // Adesso viene da `tipo di vendita = da Evento` piu' `edizione`, i due
+    // campi del Boom che nessuno sovrascrive, e comprende le rate arrivate
+    // dopo: e' il ritorno dell'edizione, non la cassa del mese.
+    for (const r of bilancio) {
+      const cur = prendi(r.evento);
+      cur.importo = r.caricato;
+      cur.chiusure = r.chiusure;
     }
     return map;
-  }, [presenze, boomRecords]);
+  }, [presenze, bilancio]);
 
-  // Le righe della vista "In Presenza": una per evento, con la famiglia come
-  // categoria. Spesa zero perche' un evento non e' una campagna comprata, e
-  // Lead Generati sono le persone che c'erano - un numero che non dipende dal
-  // periodo scelto, perche' l'evento e' successo una volta sola.
+  // Le righe della vista "In Person": una per evento, con la famiglia come
+  // categoria. Lead Generati sono le persone che c'erano - un numero che non
+  // dipende dal periodo scelto, perche' l'evento e' successo una volta sola.
+  //
+  // LA SPESA E' QUELLA DELLE CAMPAGNE DELL'EDIZIONE, tutte, da sempre: le
+  // "icmd_14_*" per ICMD 14. Con l'importo che ora e' il caricato di quei
+  // banchetti, le colonne CPA e ROAS della tabella smettono di essere vuote e
+  // dicono quanto e' costato riempire la sala e quanto ha reso.
+  //
+  // RESTA A ZERO QUANDO IL FOGLIO NON COPRE IL CICLO. I tab Report_Storico
+  // precedenti al 2026 non esistono: ICMD 13 mostrerebbe 26.546 EUR di
+  // campagne contro 888.488 caricati, 33 volte la spesa - un numero che non
+  // parla dell'edizione ma dei mesi che mancano. Meglio una colonna vuota, che
+  // si vede, di un ritorno gonfiato, che non si vede.
   const righePresenze = useMemo<CampaignAdsRow[]>(() => {
+    const spesaEvento = new Map(bilancio.map((b) => [b.evento, b.spesaParziale ? 0 : b.spesa]));
     const righe = presenze.map((r) => ({
       categoria: famigliaEvento(r.evento),
       campagna: r.evento,
-      spesa: 0,
+      spesa: spesaEvento.get(r.evento) ?? 0,
       leadGenerati: r.presenti,
       leadUnici: 0
     }));
@@ -499,7 +555,7 @@ export default function CampaignsDashboard({
         a.categoria.localeCompare(b.categoria, "it") ||
         numero(b.campagna) - numero(a.campagna)
     );
-  }, [presenze]);
+  }, [presenze, bilancio]);
 
   // Il filtro "Campagna" di questa pagina mostra le Categorie dedotte dai nomi
   // delle campagne, non i singoli nomi e non le voci generiche del foglio
@@ -524,14 +580,12 @@ export default function CampaignsDashboard({
     for (const r of adsSpendRows) aggiungi(r.campagna);
     for (const r of conversioniByCampagna.values()) aggiungi(r.campagna);
     for (const chiave of funnelByCampagna.keys()) aggiungi(chiave);
+    // Chi era in sala si guarda da Tipologia -> "In Person", non da qui:
+    // vedi CATEGORIE_FUORI_DAL_MENU in campaignCategory.ts.
+    for (const nascosta of CATEGORIE_FUORI_DAL_MENU) set.delete(nascosta);
     // "Altro" in fondo, insieme a "Nessuna": sono voci di raccolta, non linee
     // di prodotto, e in ordine alfabetico "Altro" finirebbe per primo.
-    return Array.from(set).sort((a, b) => {
-      const aResidua = categoriaResidua(a);
-      const bResidua = categoriaResidua(b);
-      if (aResidua !== bResidua) return aResidua ? 1 : -1;
-      return a.localeCompare(b);
-    });
+    return Array.from(set).sort((a, b) => rangoCategoria(a) - rangoCategoria(b) || a.localeCompare(b));
   }, [adsSpendRows, conversioniByCampagna, funnelByCampagna]);
 
   const spesaByCampagna = useMemo(() => {
@@ -622,7 +676,7 @@ export default function CampaignsDashboard({
 
 
   const campaignAdsRows = useMemo(() => {
-    // "In Presenza" non e' un filtro ma un'altra tabella: le righe sono gli
+    // "In Person" non e' un filtro ma un'altra tabella: le righe sono gli
     // eventi, e le uniche scelte che continuano a valere sono Periodo e
     // Categoria. Spesa e formato non hanno senso su un evento dal vivo.
     if (inPresenza) {

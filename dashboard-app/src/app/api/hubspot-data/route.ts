@@ -201,7 +201,7 @@ async function calcolaInstant(records: RawBoomRecord[]): Promise<void> {
 /**
  * SEGNA GLI INCASSI DI CHI ERA A UN EVENTO DAL VIVO.
  *
- * Serve alla vista "In Presenza" della tabella Campagne, dove le righe non
+ * Serve alla vista "In Person" della tabella Campagne, dove le righe non
  * sono campagne ma edizioni: "ICMD 14", "Donna Leader 1".
  *
  * NON SI PUO' USARE IL NOME DELLA CAMPAGNA. "icmd_14_presenti" sta in

@@ -308,7 +308,10 @@ export const FORMATO_PRESENZE = "in_presenza";
 export const FORMATI: Array<{ label: string; value: Formato | typeof FORMATO_PRESENZE }> = [
   { label: "Evergreen", value: "evergreen" },
   { label: "Live", value: "live" },
-  { label: "In Presenza", value: FORMATO_PRESENZE },
+  // "In Person" come la categoria omonima e come la chiamano in azienda; il
+  // valore resta "in_presenza" perche' e' quello che gira nell'URL e nelle
+  // viste salvate (Angelo, 14 dicembre 2026).
+  { label: "In Person", value: FORMATO_PRESENZE },
   { label: "Altre", value: "non_marcate" }
 ];
 

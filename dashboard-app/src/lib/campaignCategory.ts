@@ -33,7 +33,12 @@ import { risolviAlias } from "@/lib/campagne";
  * "icmd_8_presenti" e "icmd_14_presenti" senza prendere anche
  * "icmd_8_NON_presenti", che sono le persone opposte.
  */
-type CategoryDef = { label: string; contiene: string[]; regex?: RegExp };
+type CategoryDef = { label: string; contiene: string[]; regex?: RegExp; fuoriDalMenu?: boolean };
+
+/** La categoria di chi era in sala. Vive, ma non si sceglie dal menu. */
+export const CATEGORIA_PRESENZE = "In Person";
+
+
 
 const CATEGORY_DEFS: CategoryDef[] = [
   { label: "DIV COACH", contiene: ["div_coach_"] },
@@ -89,7 +94,18 @@ const CATEGORY_DEFS: CategoryDef[] = [
   // `presenza_eventi_dal_vivo` (6.415 contatti), che non si sovrascrive; il
   // nome della campagna resta il modo in cui la tabella raggruppa le righe,
   // perche' lead, telefonate e incassi arrivano tutti indicizzati per campagna.
-  { label: "In Person", contiene: [], regex: /^(icmd_?[0-9]+_presenti(_|$)|presenti_evento_)/ },
+  // NON COMPARE NEL MENU CATEGORIA, e non e' una dimenticanza: quelle righe si
+  // guardano da Tipologia -> "In Person", dove una riga e' un'edizione
+  // intera con la sua spesa e il suo caricato (Angelo, 14 dicembre 2026).
+  // Avere la stessa cosa in due filtri diversi vuol dire due strade per lo
+  // stesso posto, e una delle due porta a una versione peggiore: in Categoria
+  // le righe sarebbero gli id scritti a mano, "icmd_14_presenti", senza spesa
+  // e senza il legame con le campagne dell'edizione.
+  //
+  // LA CATEGORIA PERO' RESTA, perche' e' quella che tiene i presenti FUORI da
+  // ICMD: senza, i loro lead e i loro incassi tornerebbero a sommarsi alle
+  // campagne vere - a dicembre 1.233 persone e 710.207 EUR.
+  { label: CATEGORIA_PRESENZE, contiene: [], regex: /^(icmd_?[0-9]+_presenti(_|$)|presenti_evento_)/, fuoriDalMenu: true },
   // Unico codice che vale anche senza trattino basso: copre "icmd13_...",
   // "icmd7_..." e simili.
   { label: "ICMD", contiene: ["icmd_", "icmd"] }
@@ -109,6 +125,22 @@ const CATEGORY_DEFS: CategoryDef[] = [
 export function categoriaResidua(categoria: string): boolean {
   const c = categoria.trim().toLowerCase();
   return c === "altro" || c === "nessuna";
+}
+
+/**
+ * Dove sta una categoria nell'elenco: 0 in mezzo, 1 verso il fondo, 2 in
+ * fondo. A parita' si ordina per nome.
+ *
+ * ICMD PENULTIMA, prima delle voci di raccolta (Angelo, 14 dicembre 2026).
+ * Non e' una linea di prodotto come REM o MEP ma l'evento dal vivo, e le sue
+ * campagne servono a riempire una sala, non a vendere un percorso: in mezzo
+ * alle altre si legge come se fosse un programma, in fondo si vede per quello
+ * che e'. Chi vuole il bilancio dell'edizione lo trova da Tipologia -> "In
+ * Presenza".
+ */
+export function rangoCategoria(categoria: string): number {
+  if (categoriaResidua(categoria)) return 2;
+  return categoria.trim().toLowerCase() === "icmd" ? 1 : 0;
 }
 
 /**
@@ -169,7 +201,7 @@ export function nomeSenzaCategoria(campagna: string): string {
   const nome = campagna.trim();
   const minuscolo = nome.toLowerCase();
 
-  // LE ETICHETTE DEGLI EVENTI RESTANO INTERE. Nella vista "In Presenza" le
+  // LE ETICHETTE DEGLI EVENTI RESTANO INTERE. Nella vista "In Person" le
   // righe si chiamano "ICMD 14", "Donna Leader 1": la famiglia fa da
   // categoria, ma togliendola dal nome resterebbe il numero nudo - "14" - che
   // da solo non dice niente. Si riconoscono dalla forma, sigla piu' numero, e
@@ -192,3 +224,14 @@ export function nomeSenzaCategoria(campagna: string): string {
   }
   return nome;
 }
+
+/**
+ * Le categorie che il filtro Categoria non deve offrire.
+ *
+ * Sta dopo CATEGORY_DEFS e non accanto al tipo: una costante di modulo che
+ * legge l'elenco va valutata quando l'elenco esiste gia', altrimenti la pagina
+ * muore in partenza con "Cannot access CATEGORY_DEFS before initialization".
+ */
+export const CATEGORIE_FUORI_DAL_MENU: ReadonlySet<string> = new Set(
+  CATEGORY_DEFS.filter((c) => c.fuoriDalMenu).map((c) => c.label)
+);
