@@ -303,11 +303,13 @@ export type Formato = "evergreen" | "live" | "non_marcate";
  */
 export const FORMATO_PRESENZE = "in_presenza";
 
+// "Altre" sta in fondo perche' e' il cassetto di quello che non rientra nelle
+// altre voci: le voci che dicono qualcosa vengono prima.
 export const FORMATI: Array<{ label: string; value: Formato | typeof FORMATO_PRESENZE }> = [
   { label: "Evergreen", value: "evergreen" },
   { label: "Live", value: "live" },
-  { label: "Altre", value: "non_marcate" },
-  { label: "In Presenza", value: FORMATO_PRESENZE }
+  { label: "In Presenza", value: FORMATO_PRESENZE },
+  { label: "Altre", value: "non_marcate" }
 ];
 
 /** Le parole che identificano un evento dal vivo. */
