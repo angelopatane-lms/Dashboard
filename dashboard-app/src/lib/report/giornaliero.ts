@@ -122,6 +122,10 @@ const CHIUSURE = new Set(["Quota unica", "Acconto"]);
 // lo scrive l'app dei Boom con le finestre del foglio Edizioni. Quando parte la
 // vendita della 16 si cambia EDIZIONE_ICMD (o REPORT_ICMD_EDIZIONE nell'ambiente).
 const EDIZIONE_ICMD = "15";
+// Dal 14/12/2026 (deciso da Angelo): 64 biglietti ICMD 15 pagati dal carrello non
+// hanno un Boom su HubSpot, e si sommano a mano ai contratti. Vale solo per la 15:
+// con un'altra edizione la base torna a zero.
+const BIGLIETTI_CARRELLO: Record<string, number> = { "15": 64 };
 
 export type Blocco = {
   daSvolgere: number;
@@ -413,9 +417,9 @@ export async function reportDelGiorno(opzioni: {
   const data = opzioni.data ?? ieriRoma();
   const { da, a } = estremiRoma(data);
   const edizioneIcmd = (opzioni.edizioneIcmd ?? EDIZIONE_ICMD).trim();
-  // Nessuna base contata a mano per l'edizione in vendita: si parte da zero.
-  const bigliettiBase = 0;
-  const bigliettiBaseAl = "";
+  // I biglietti pagati dal carrello senza Boom (vedi BIGLIETTI_CARRELLO).
+  const bigliettiBase = BIGLIETTI_CARRELLO[edizioneIcmd] ?? 0;
+  const bigliettiBaseAl = bigliettiBase ? "2026-12-14" : "";
 
   // 1. GLI APPUNTAMENTI FISSATI IERI: trattative nate ieri nella pipeline
   //    "Appuntamenti (High Ticket)", e SOLO I PRIMI APPUNTAMENTI.
