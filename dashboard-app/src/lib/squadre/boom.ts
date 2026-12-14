@@ -68,11 +68,53 @@ export type Soldi = {
  * sa il setter non porta un `setter` di zeri. Chi legge somma quello che
  * trova. Misurato su 48 giorni di storico: 129 KB tenendo i lati vuoti.
  */
-export type SoldiDiPersona = {
+/**
+ * UNA SCATOLA DI SOLDI: i due lati e le due divisioni per categoria.
+ *
+ * Esiste perche' ce ne sono DUE identiche - le vendite al telefono e quelle
+ * fatte all'evento - e una sola forma vuol dire una sola funzione che somma:
+ * il giorno che si aggiunge una colonna, si aggiunge da una parte sola.
+ */
+export type ScatolaSoldi = {
   advisor: Soldi;
   setter: Soldi;
   perProdotto?: Record<string, { advisor?: Soldi; setter?: Soldi }>;
   perCampagna?: Record<string, { advisor?: Soldi; setter?: Soldi }>;
+};
+
+export type SoldiDiPersona = ScatolaSoldi & {
+  /**
+   * LE VENDITE FATTE ALL'EVENTO, TENUTE FUORI DA TUTTO IL RESTO.
+   *
+   * Sono i Boom con `tipo_di_vendita` = "da Evento": il backend venduto in
+   * sala nei giorni della convention. Non stanno nei totali qui sopra - ne'
+   * in `advisor`/`setter`, ne' nelle due divisioni per categoria - e vivono
+   * in questa scatola, che ha la stessa forma.
+   *
+   * PERCHE' FUORI E NON DENTRO CON UN SEGNALE. Le pagine squadre misurano il
+   * lavoro al telefono: a dicembre 2026 le cinque squadre segnavano 556.629
+   * EUR, di cui 481.243 incassati nei due giorni dell'evento - l'86% - e
+   * cento chiusure di cui ottantadue in sala. Letti insieme, quei numeri non
+   * dicono piu' niente ne' del telefono ne' dell'evento, e il confronto con
+   * l'obiettivo del mese diventa una lotteria che dipende dal calendario
+   * della convention. Deciso da Angelo il 14 dicembre 2026.
+   *
+   * TENERLE FUORI E' ANCHE LA SCELTA PRUDENTE: chi legge questa risposta e
+   * si dimentica di questa scatola ottiene il telefonico, cioe' un numero
+   * piu' piccolo del vero, non una somma gonfiata che nessuno nota.
+   *
+   * CHI LE VUOLE VEDERE LE CHIEDE: sulle pagine squadre e' la voce "Vendite
+   * da evento" della finestra Performance, che mostra questa scatola al
+   * posto dell'altra. Vale per tutte le squadre, ICMD compresa - anche li'
+   * il mestiere sono i biglietti, e il backend in sala si guarda a parte.
+   *
+   * L'ETICHETTA REGGE. Su 6.988 Boom di tutto lo storico i valori sono i
+   * quattro del menu, senza una variante di scrittura; a dicembre 2026, 242
+   * dei 248 "da Evento" stanno nella pipeline "Backend da Evento" e nessun
+   * "Telefonica" ci finisce; e il flusso che riscrive questo campo (il 2027808984,
+   * vedi sotto) tocca solo i "Contatto Personale".
+   */
+  evento?: ScatolaSoldi;
   /**
    * GLI STESSI SOLDI, SOLO QUELLI DEI CONTATTI PERSONALI.
    *
@@ -204,12 +246,22 @@ export async function calcolaBoom(
   const sueCategorie = new Set(CATEGORIE_PRODOTTO.map((c) => c.etichetta));
 
   const giorni: Record<string, Record<string, SoldiDiPersona>> = {};
-  const lato = (giorno: string, chi: string, quale: "advisor" | "setter"): Soldi | null => {
+
+  /**
+   * LA SCATOLA IN CUI VA QUESTO INCASSO: il telefono o l'evento.
+   *
+   * LA CELLA DELLA PERSONA SI CREA IN OGNI CASO, anche quando l'incasso va
+   * nella scatola dell'evento: la scatola ci vive dentro, e una persona che
+   * in quel giorno ha venduto soltanto in sala deve comunque avere la sua
+   * riga - con i due lati a zero, che e' la risposta giusta per il telefono.
+   */
+  const scatola = (giorno: string, chi: string, daEvento: boolean): ScatolaSoldi | null => {
     const id = (chi ?? "").trim();
     if (!id) return null;
     giorni[giorno] ??= {};
-    giorni[giorno][id] ??= { advisor: vuoti(), setter: vuoti() };
-    return giorni[giorno][id][quale];
+    const cella = (giorni[giorno][id] ??= { advisor: vuoti(), setter: vuoti() });
+    if (!daEvento) return cella;
+    return (cella.evento ??= { advisor: vuoti(), setter: vuoti() });
   };
 
   /**
@@ -221,18 +273,12 @@ export async function calcolaBoom(
    * E' il senso del filtro.
    */
   const latoDi = (
+    cella: ScatolaSoldi,
     dove: "perProdotto" | "perCampagna",
     categoria: string | null,
-    giorno: string,
-    chi: string,
     quale: "advisor" | "setter"
   ): Soldi | null => {
-    const id = (chi ?? "").trim();
-    if (!id || !categoria) return null;
-    // La cella principale esiste sempre prima: la crea `lato` qui sopra, che
-    // viene chiamata per lo stesso incasso.
-    const cella = giorni[giorno]?.[id];
-    if (!cella) return null;
+    if (!categoria) return null;
     const per = (cella[dove] ??= {});
     const voce = (per[categoria] ??= {});
     // SOLO IL LATO CHE RICEVE: per ogni incasso si tocca un lato alla volta,
@@ -251,6 +297,9 @@ export async function calcolaBoom(
   const latoPersonale = (giorno: string, chi: string, quale: "advisor" | "setter"): Soldi | null => {
     const id = (chi ?? "").trim();
     if (!id) return null;
+    // SEMPRE SULLA CELLA PRINCIPALE, mai dentro la scatola dell'evento: sono
+    // due valori dello stesso menu, quindi un Boom "Contatto Personale" non
+    // e' mai "da Evento" e viceversa.
     const cella = giorni[giorno]?.[id];
     if (!cella) return null;
     const voce = (cella.personale ??= {});
@@ -310,22 +359,33 @@ export async function calcolaBoom(
       (b.properties.tipo_di_vendita ?? "").trim()
     ) && catProdotto !== "ICMD";
 
+    /**
+     * LA VENDITA FATTA IN SALA, scritta sullo stesso menu.
+     *
+     * Stesso confronto tollerante del personale qui sopra, per la stessa
+     * ragione. Decide in quale delle due scatole finisce tutto l'incasso -
+     * totale, prodotto e campagna insieme - perche' le due scatole hanno la
+     * stessa forma e non si mescolano mai.
+     */
+    const daEvento = /^da\s+evento$/i.test((b.properties.tipo_di_vendita ?? "").trim());
+
     for (const [chi, quale] of [
       [proprietario, "advisor"],
       [setter, "setter"]
     ] as const) {
-      const principale = lato(g, chi, quale);
-      if (!principale) continue;
+      const dove = scatola(g, chi, daEvento);
+      if (!dove) continue;
       // LO STESSO INCASSO IN TRE POSTI: il totale della persona, la sua
       // categoria di prodotto e la sua categoria di campagna. Non sono tre
       // somme diverse - sono la stessa somma scritta tre volte - quindi la
       // regola sta in una funzione sola: scriverla tre volte vorrebbe dire
       // che fra sei mesi due copie dicono una cosa e la terza un'altra.
+      // Tutti e tre dentro la scatola scelta sopra.
       const celle = [
-        principale,
-        latoDi("perProdotto", catProdotto, g, chi, quale),
-        latoDi("perCampagna", catCampagna, g, chi, quale),
-        personale ? latoPersonale(g, chi, quale) : null
+        dove[quale],
+        latoDi(dove, "perProdotto", catProdotto, quale),
+        latoDi(dove, "perCampagna", catCampagna, quale),
+        personale && !daEvento ? latoPersonale(g, chi, quale) : null
       ];
       for (const v of celle) {
       if (!v) continue;
@@ -401,6 +461,16 @@ export type BoomDiPersona = {
   cliente: string;
   prodotto: string;
   tipologia: string;
+  /**
+   * "Telefonica", "da Evento", "Contatto Personale"... cosi' com'e' scritto.
+   *
+   * Serve a chi disegna l'elenco per tenerlo d'accordo col totale della
+   * tabella: quella, di suo, mostra il telefonico, e un elenco che portasse
+   * dentro anche le vendite dell'evento darebbe due numeri diversi per la
+   * stessa colonna. Si manda il valore e non un "daEvento: true" perche' lo
+   * stesso campo distingue anche i contatti personali.
+   */
+  tipoVendita: string;
   importo: number;
   stornato: boolean;
   proprietario: string;
@@ -422,7 +492,8 @@ export async function elencoBoomDiPersona(
   const estremi = { da: estremiRoma(da).da, a: estremiRoma(a).a };
   const campi = [
     "data_di_pagamento", "importo", "tipologia_di_incasso", "boom_stage",
-    "hubspot_owner_id", "setter", "prodotto", "nome_cliente", "cognome_cliente", "email", "id_trattativa"
+    "hubspot_owner_id", "setter", "prodotto", "nome_cliente", "cognome_cliente", "email", "id_trattativa",
+    "tipo_di_vendita"
   ];
   const finestra = [
     { propertyName: "data_di_pagamento", operator: "GTE", value: String(estremi.da) },
@@ -451,6 +522,7 @@ export async function elencoBoomDiPersona(
         cliente: [p.nome_cliente, p.cognome_cliente].filter(Boolean).join(" ").trim() || (p.email ?? ""),
         prodotto: (p.prodotto ?? "").trim(),
         tipologia: (p.tipologia_di_incasso ?? "").trim(),
+        tipoVendita: (p.tipo_di_vendita ?? "").trim(),
         importo: Number(p.importo) || 0,
         stornato: (p.boom_stage ?? "").trim() === RIMBORSO,
         proprietario: (p.hubspot_owner_id ?? "").trim(),
