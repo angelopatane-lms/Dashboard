@@ -42,6 +42,20 @@ export type Agganciato = {
    */
   boomIds: string[];
   importoBoom: number;
+  /**
+   * QUANTO RESTITUIRE, BOOM PER BOOM, da scrivere in `importo_rimborsato`.
+   *
+   * Non e' una ripartizione inventata: ognuno porta il PROPRIO importo,
+   * perche' si rimborsa solo quello che e' davvero entrato. Se la riga ha
+   * agganciato sull'importo della trattativa - contratto da 6.900 con un
+   * acconto da 1.000 incassato - il rimborso e' 1.000, non 6.900: il resto
+   * non era mai arrivato in cassa.
+   *
+   * Per i rimborsi parziali del foglio (Massimo Turina, 12.200 su 24.400) la
+   * cifra andrebbe divisa, ma quelle righe oggi non agganciano affatto: quando
+   * lo faranno, la ripartizione si decide QUI e non altrove.
+   */
+  rimborsi: { id: string; importo: number }[];
   dataPagamento: string;
   faseAttuale: string;
   /** Per quale strada si e' agganciato: si legge nella risposta di `?prova=si`. */
@@ -272,6 +286,7 @@ export async function agganciaRecessi(token: string, righe: RigaRecesso[]): Prom
       boomId: lista[0].id,
       boomIds: lista.map((b) => b.id),
       importoBoom: lista.reduce((somma, b) => somma + b.importo, 0),
+      rimborsi: lista.map((b) => ({ id: b.id, importo: b.importo })),
       dataPagamento: lista[0].dataPagamento,
       // SOLO SE SONO GIA' MARCATI TUTTI si considera fatto: basta un Boom
       // ancora da marcare perche' la riga debba essere scritta.
@@ -319,14 +334,37 @@ export async function agganciaRecessi(token: string, righe: RigaRecesso[]): Prom
   return { righe: righe.length, agganciati, senzaContatto, senzaBoom, ambigui };
 }
 
-/** Marca i Boom come "Richiesta rimborso". Ritorna quanti ne ha scritti davvero. */
-export async function marcaRecessed(token: string, idBoom: string[]): Promise<number> {
+/**
+ * Marca i Boom come "Richiesta rimborso" E scrive quanto e' stato restituito.
+ *
+ * DUE CAMPI E NON UNO, perche' fanno due mestieri diversi: `boom_stage` dice
+ * CHE la vendita e' stata disfatta - ed e' quello che le pagine squadre gia'
+ * leggono per la colonna Storni - mentre `importo_rimborsato` dice QUANTO, che
+ * il marchio acceso/spento non sa esprimere. Senza la cifra, caricato e
+ * fatturato restano per forza lordi: si sa che c'e' stato un recesso, non di
+ * quanto ha alleggerito il mese.
+ *
+ * NON SI CREANO BOOM NEGATIVI al posto di questo. La riga 413 di
+ * `lib/squadre/boom.ts` fa `chiusure += 1` per ogni Boom che incontra: un Boom
+ * da -20.770 toglierebbe i soldi ma aggiungerebbe una vendita che non esiste,
+ * e comparirebbe come riga in piu' in tutte le tabelle per campagna, edizione
+ * e advisor. Qui invece la storia resta intatta e il netto e' una sottrazione.
+ *
+ * Ritorna quanti ne ha scritti davvero.
+ */
+export async function marcaRecessed(
+  token: string,
+  rimborsi: { id: string; importo: number }[]
+): Promise<number> {
   let scritti = 0;
-  for (let i = 0; i < idBoom.length; i += 100) {
+  for (let i = 0; i < rimborsi.length; i += 100) {
     const d = await hubspot(token, `${API}/crm/v3/objects/${BOOM}/batch/update`, {
       method: "POST",
       body: JSON.stringify({
-        inputs: idBoom.slice(i, i + 100).map((id) => ({ id, properties: { boom_stage: RECESSED } }))
+        inputs: rimborsi.slice(i, i + 100).map((r) => ({
+          id: r.id,
+          properties: { boom_stage: RECESSED, importo_rimborsato: r.importo }
+        }))
       })
     });
     scritti += (d?.results ?? []).length;

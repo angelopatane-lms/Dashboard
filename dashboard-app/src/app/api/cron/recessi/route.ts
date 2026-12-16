@@ -85,6 +85,13 @@ export async function GET(req: NextRequest) {
         agganciate: esito.agganciati.length,
         daMarcare: daMarcare.length,
         euro: Math.round(daMarcare.reduce((s, a) => s + a.importoBoom, 0)),
+        // Quanto finirebbe in `importo_rimborsato`. Coincide con `euro` finche'
+        // si rimborsa per intero: quando il foglio portera' rimborsi parziali
+        // agganciabili, le due cifre si separeranno ed e' giusto vederle
+        // entrambe prima di scrivere.
+        daRimborsare: Math.round(
+          daMarcare.reduce((s, a) => s + a.rimborsi.reduce((x, r) => x + r.importo, 0), 0)
+        ),
         senzaContatto: esito.senzaContatto,
         senzaBoom: esito.senzaBoom,
         ambigui: esito.ambigui,
@@ -94,8 +101,16 @@ export async function GET(req: NextRequest) {
 
     // TUTTI I BOOM DI OGNI AGGANCIO, non il primo: quando la riga ha agganciato
     // sull'importo della trattativa, i Boom da marcare sono tutti i suoi.
-    const idDaMarcare = [...new Set(daMarcare.flatMap((a) => a.boomIds))];
-    const scritti = idDaMarcare.length ? await marcaRecessed(token, idDaMarcare) : 0;
+    //
+    // La mappa serve a non scrivere due volte lo stesso Boom: due righe del
+    // foglio possono finire sulla stessa vendita, e un batch con l'id ripetuto
+    // e' un invito a scrivere due cifre diverse sulla stessa casella.
+    const perId = new Map<string, number>();
+    for (const a of daMarcare) for (const r of a.rimborsi) perId.set(r.id, r.importo);
+    const idDaMarcare = [...perId.keys()];
+    const scritti = idDaMarcare.length
+      ? await marcaRecessed(token, [...perId].map(([id, importo]) => ({ id, importo })))
+      : 0;
 
     // La memoria si scrive DOPO: se la scrittura su HubSpot fallisce, la
     // riga resta nuova e la notte dopo si riprova.
