@@ -86,11 +86,16 @@ export async function GET(req: NextRequest) {
         daMarcare: daMarcare.length,
         euro: Math.round(daMarcare.reduce((s, a) => s + a.importoBoom, 0)),
         senzaContatto: esito.senzaContatto,
-        senzaBoom: esito.senzaBoom
+        senzaBoom: esito.senzaBoom,
+        ambigui: esito.ambigui,
+        come: esito.agganciati.map((a) => `${a.riga.nome}: ${a.come}`)
       });
     }
 
-    const scritti = daMarcare.length ? await marcaRecessed(token, daMarcare.map((a) => a.boomId)) : 0;
+    // TUTTI I BOOM DI OGNI AGGANCIO, non il primo: quando la riga ha agganciato
+    // sull'importo della trattativa, i Boom da marcare sono tutti i suoi.
+    const idDaMarcare = [...new Set(daMarcare.flatMap((a) => a.boomIds))];
+    const scritti = idDaMarcare.length ? await marcaRecessed(token, idDaMarcare) : 0;
 
     // La memoria si scrive DOPO: se la scrittura su HubSpot fallisce, la
     // riga resta nuova e la notte dopo si riprova.
@@ -118,9 +123,11 @@ export async function GET(req: NextRequest) {
       guardate: nuove.length,
       agganciate: esito.agganciati.length,
       marcate: scritti,
+      boomToccati: idDaMarcare.length,
       euro: Math.round(daMarcare.reduce((s, a) => s + a.importoBoom, 0)),
       senzaContatto: esito.senzaContatto,
-      senzaBoom: esito.senzaBoom
+      senzaBoom: esito.senzaBoom,
+      ambigui: esito.ambigui
     });
   } catch (e) {
     const perche = e instanceof Error ? e.message : String(e);

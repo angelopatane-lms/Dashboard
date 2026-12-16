@@ -30,10 +30,22 @@ export const RECESSED = "recessed";
 
 export type Agganciato = {
   riga: RigaRecesso;
+  /** Il primo dei Boom marcati: e' quello che finisce nella memoria del cron. */
   boomId: string;
+  /**
+   * TUTTI i Boom da marcare, che possono essere piu' d'uno.
+   *
+   * Agganciando sulla trattativa si marcano tutti i suoi: un recesso annulla
+   * la vendita intera, non la rata che per caso aveva l'importo scritto nel
+   * foglio. Paola Pediconi, 16 dicembre 2026, e' il caso tipo - foglio 20.770
+   * (il contratto), unico Boom un acconto da 1.000.
+   */
+  boomIds: string[];
   importoBoom: number;
   dataPagamento: string;
   faseAttuale: string;
+  /** Per quale strada si e' agganciato: si legge nella risposta di `?prova=si`. */
+  come: string;
 };
 
 export type Esito = {
@@ -41,6 +53,9 @@ export type Esito = {
   agganciati: Agganciato[];
   senzaContatto: number;
   senzaBoom: number;
+  /** Piu' di un candidato possibile: si lascia a una persona invece di
+   *  indovinare. Marcare come stornato un incasso buono e' il danno peggiore. */
+  ambigui: number;
 };
 
 const dormi = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -73,17 +88,48 @@ const soloParole = (s: string) =>
     .sort()
     .join(" ");
 
-async function boomDelContatto(token: string, idContatto: string) {
+type BoomLetto = { id: string; importo: number; dataPagamento: string; fase: string };
+type TrattativaLetta = { id: string; importo: number; boom: BoomLetto[] };
+
+/**
+ * Le trattative di un contatto, ognuna coi suoi Boom.
+ *
+ * PRIMA SI LEGGEVANO I BOOM IN FILA, senza sapere da quale trattativa
+ * venissero, e andava bene finche' l'unica regola era "un Boom con questo
+ * importo". Le regole nuove hanno bisogno del gruppo: l'importo della
+ * trattativa e la somma dei suoi Boom si possono confrontare solo se si sa
+ * chi sta con chi.
+ *
+ * TRE GIRI DI CHIAMATE, non uno per Boom: le trattative si leggono tutte
+ * insieme, poi una chiamata per trattativa per sapere quali Boom ha, poi i
+ * Boom tutti insieme. Su un contatto normale sono quattro o cinque chiamate.
+ */
+async function trattativeDelContatto(token: string, idContatto: string): Promise<TrattativaLetta[]> {
   const ass = await hubspot(token, `${API}/crm/v4/objects/contacts/${idContatto}/associations/deals?limit=100`);
-  const trattative: string[] = (ass?.results ?? []).map((x: any) => String(x.toObjectId));
-  const idBoom = new Set<string>();
-  for (const d of trattative) {
-    const a2 = await hubspot(token, `${API}/crm/v4/objects/deals/${d}/associations/${BOOM}?limit=100`);
-    for (const x of a2?.results ?? []) idBoom.add(String(x.toObjectId));
+  const idTratt: string[] = (ass?.results ?? []).map((x: any) => String(x.toObjectId));
+  if (!idTratt.length) return [];
+
+  const importi = new Map<string, number>();
+  for (let i = 0; i < idTratt.length; i += 100) {
+    const d = await hubspot(token, `${API}/crm/v3/objects/deals/batch/read`, {
+      method: "POST",
+      body: JSON.stringify({
+        properties: ["amount"],
+        inputs: idTratt.slice(i, i + 100).map((id) => ({ id }))
+      })
+    });
+    for (const t of d?.results ?? []) importi.set(String(t.id), Number(t.properties?.amount) || 0);
   }
-  if (!idBoom.size) return [];
-  const fuori: any[] = [];
-  const tutti = [...idBoom];
+
+  const diChi = new Map<string, string>();
+  for (const idt of idTratt) {
+    const a2 = await hubspot(token, `${API}/crm/v4/objects/deals/${idt}/associations/${BOOM}?limit=100`);
+    for (const x of a2?.results ?? []) diChi.set(String(x.toObjectId), idt);
+  }
+  if (!diChi.size) return idTratt.map((id) => ({ id, importo: importi.get(id) ?? 0, boom: [] }));
+
+  const letti = new Map<string, BoomLetto>();
+  const tutti = [...diChi.keys()];
   for (let i = 0; i < tutti.length; i += 100) {
     const d = await hubspot(token, `${API}/crm/v3/objects/${BOOM}/batch/read`, {
       method: "POST",
@@ -92,56 +138,185 @@ async function boomDelContatto(token: string, idContatto: string) {
         inputs: tutti.slice(i, i + 100).map((id) => ({ id }))
       })
     });
-    for (const b of d?.results ?? []) fuori.push({ id: String(b.id), ...b.properties });
+    for (const b of d?.results ?? []) {
+      letti.set(String(b.id), {
+        id: String(b.id),
+        importo: Number(b.properties?.importo) || 0,
+        dataPagamento: String(b.properties?.data_di_pagamento ?? "").slice(0, 10),
+        fase: String(b.properties?.boom_stage ?? "")
+      });
+    }
   }
-  return fuori;
+
+  return idTratt.map((id) => ({
+    id,
+    importo: importi.get(id) ?? 0,
+    boom: [...diChi.entries()].filter(([, t]) => t === id).map(([b]) => letti.get(b)!).filter(Boolean)
+  }));
+}
+
+/**
+ * Due nomi che sono la stessa persona scritta diversamente.
+ *
+ * SOLO QUANDO IL CANDIDATO E' UNO. Serve per "Deborà bernabè" contro "Debora
+ * Bernabei" o "Aurora Baseggio" contro "Aurora De Baseggio": tutte le parole
+ * del foglio devono ricomparire nel nome del contatto, con le prime quattro
+ * lettere a fare da tolleranza sulle code. Se i candidati sono due, la riga
+ * resta ambigua e la guarda una persona.
+ */
+function somiglia(delFoglio: string, delContatto: string): boolean {
+  const a = chiaveNome(delFoglio).split(" ").filter(Boolean);
+  const b = chiaveNome(delContatto).split(" ").filter(Boolean);
+  if (a.length < 2 || !b.length) return false;
+  return a.every((p) =>
+    b.some((x) => x === p || (p.length > 3 && x.length > 3 && (x.startsWith(p.slice(0, 4)) || p.startsWith(x.slice(0, 4)))))
+  );
 }
 
 /**
  * Aggancia le righe passate. Chi chiama decide quali: il cron passa solo
  * quelle nuove, cosi' un giro costa qualche chiamata invece di mille.
+ *
+ * COME SI TROVA LA PERSONA, in ordine:
+ *   1. per EMAIL, se la colonna MAIL del foglio e' compilata. E' l'unico modo
+ *      esatto, e il 16 dicembre 2026 non ne esisteva una sola: la colonna c'e'
+ *      ma e' vuota su tutte e 195 le righe. Si legge gia' adesso cosi' che,
+ *      quando verra' compilata, l'aggancio migliori da solo.
+ *   2. per NOME ESATTO, parola per parola, in qualunque ordine.
+ *   3. per NOME SOMIGLIANTE, ma solo se il candidato e' uno. Vedi `somiglia`.
+ *
+ * COME SI SCEGLIE IL PAGAMENTO, in ordine. Dal piu' preciso al piu' largo, e
+ * ci si ferma al primo che risponde:
+ *   1. UN BOOM con quell'importo: il recesso di una rata singola.
+ *   2. L'IMPORTO DELLA TRATTATIVA: il foglio ha segnato il valore del
+ *      contratto, non quello che era stato incassato. Allora si marcano TUTTI
+ *      i Boom di quella trattativa, perche' il recesso annulla la vendita
+ *      intera. Misurato il 16 dicembre 2026: recupera 10 delle 85 righe che
+ *      non agganciavano.
+ *   3. LA SOMMA DEI BOOM di una trattativa: stesso ragionamento, per quando il
+ *      foglio porta il totale incassato invece del contratto. Altre 9 righe.
+ *
+ * `prezzo_riservato` NON SI GUARDA: provato, e' vuoto su tutte le trattative
+ * dei recessi, aggancia zero righe.
+ *
+ * QUANDO I CANDIDATI SONO PIU' DI UNO SI LASCIA PERDERE. Paolo Guerra ha due
+ * trattative da 20.140 e due da 5.000: indovinare vorrebbe dire marcare come
+ * stornato un incasso buono, che e' un danno peggiore di un recesso non
+ * registrato. La riga resta fra gli `ambigui` e la guarda una persona.
+ *
+ * IL TETTO E' INTORNO AL 70% DELLE RIGHE, e non dipende da qui: 27 nomi del
+ * foglio non esistono proprio su HubSpot, 16 righe portano un rimborso
+ * parziale che non corrisponde a niente - Massimo Turina ha 12.200 contro una
+ * trattativa da 24.400 - e 11 contatti non hanno nessuna trattativa. Per
+ * passare quel tetto serve la colonna MAIL, non un'altra regola.
  */
 export async function agganciaRecessi(token: string, righe: RigaRecesso[]): Promise<Esito> {
   const agganciati: Agganciato[] = [];
   let senzaContatto = 0;
   let senzaBoom = 0;
+  let ambigui = 0;
 
   for (const riga of righe) {
-    const cerca = await hubspot(token, `${API}/crm/v3/objects/contacts/search`, {
-      method: "POST",
-      body: JSON.stringify({ query: riga.nome, properties: ["firstname", "lastname"], limit: 10 })
-    });
-    const vuole = soloParole(riga.nome);
-    const esatti = (cerca?.results ?? []).filter(
-      (c: any) => soloParole(`${c.properties?.firstname ?? ""} ${c.properties?.lastname ?? ""}`) === vuole
-    );
-    if (!esatti.length) {
+    let trovati: any[] = [];
+    let comeNome = "";
+
+    if (riga.email) {
+      const perMail = await hubspot(token, `${API}/crm/v3/objects/contacts/search`, {
+        method: "POST",
+        body: JSON.stringify({
+          filterGroups: [{ filters: [{ propertyName: "email", operator: "EQ", value: riga.email }] }],
+          properties: ["firstname", "lastname", "email"],
+          limit: 10
+        })
+      });
+      trovati = perMail?.results ?? [];
+      if (trovati.length) comeNome = "email, ";
+    }
+
+    if (!trovati.length) {
+      const cerca = await hubspot(token, `${API}/crm/v3/objects/contacts/search`, {
+        method: "POST",
+        body: JSON.stringify({ query: riga.nome, properties: ["firstname", "lastname"], limit: 20 })
+      });
+      const candidati = cerca?.results ?? [];
+      const nomeDi = (c: any) => `${c.properties?.firstname ?? ""} ${c.properties?.lastname ?? ""}`;
+      const vuole = soloParole(riga.nome);
+      trovati = candidati.filter((c: any) => soloParole(nomeDi(c)) === vuole);
+      if (!trovati.length) {
+        const vicini = candidati.filter((c: any) => somiglia(riga.nome, nomeDi(c)));
+        if (vicini.length === 1) {
+          trovati = vicini;
+          comeNome = "nome somigliante, ";
+        } else if (vicini.length > 1) {
+          ambigui++;
+          continue;
+        }
+      }
+    }
+
+    if (!trovati.length) {
       senzaContatto++;
       continue;
     }
 
-    let tutti: any[] = [];
-    for (const c of esatti) tutti = tutti.concat(await boomDelContatto(token, String(c.id)));
-
-    const candidati = tutti
-      .map((b) => ({ b, scarto: Math.abs(Number(b.importo || 0) - riga.importo) }))
-      .filter((x) => x.scarto <= 1)
-      .sort((a, b) => a.scarto - b.scarto);
-    if (!candidati.length) {
+    let trattative: TrattativaLetta[] = [];
+    for (const c of trovati) trattative = trattative.concat(await trattativeDelContatto(token, String(c.id)));
+    if (!trattative.some((t) => t.boom.length)) {
       senzaBoom++;
       continue;
     }
-    const scelto = candidati[0].b;
-    agganciati.push({
+
+    const vicino = (x: number) => Math.abs(x - riga.importo) <= 1;
+    const voce = (lista: BoomLetto[], come: string): Agganciato => ({
       riga,
-      boomId: String(scelto.id),
-      importoBoom: Number(scelto.importo || 0),
-      dataPagamento: String(scelto.data_di_pagamento ?? "").slice(0, 10),
-      faseAttuale: String(scelto.boom_stage ?? "")
+      boomId: lista[0].id,
+      boomIds: lista.map((b) => b.id),
+      importoBoom: lista.reduce((somma, b) => somma + b.importo, 0),
+      dataPagamento: lista[0].dataPagamento,
+      // SOLO SE SONO GIA' MARCATI TUTTI si considera fatto: basta un Boom
+      // ancora da marcare perche' la riga debba essere scritta.
+      faseAttuale: lista.every((b) => b.fase === RECESSED) ? RECESSED : "",
+      come: comeNome + come
     });
+
+    // 1. un Boom con esattamente quell'importo.
+    const perBoom = trattative
+      .flatMap((t) => t.boom)
+      .filter((b) => vicino(b.importo))
+      .sort((a, b) => Math.abs(a.importo - riga.importo) - Math.abs(b.importo - riga.importo));
+    if (perBoom.length) {
+      agganciati.push(voce([perBoom[0]], "importo del Boom"));
+      continue;
+    }
+
+    // 2. l'importo della trattativa: si marcano tutti i suoi Boom.
+    const perTrattativa = trattative.filter((t) => t.boom.length && vicino(t.importo));
+    if (perTrattativa.length === 1) {
+      agganciati.push(voce(perTrattativa[0].boom, "importo della trattativa"));
+      continue;
+    }
+    if (perTrattativa.length > 1) {
+      ambigui++;
+      continue;
+    }
+
+    // 3. la somma dei Boom di una trattativa.
+    const perSomma = trattative.filter(
+      (t) => t.boom.length && vicino(t.boom.reduce((somma, b) => somma + b.importo, 0))
+    );
+    if (perSomma.length === 1) {
+      agganciati.push(voce(perSomma[0].boom, "somma dei Boom"));
+      continue;
+    }
+    if (perSomma.length > 1) {
+      ambigui++;
+      continue;
+    }
+
+    senzaBoom++;
   }
 
-  return { righe: righe.length, agganciati, senzaContatto, senzaBoom };
+  return { righe: righe.length, agganciati, senzaContatto, senzaBoom, ambigui };
 }
 
 /** Marca i Boom come "Richiesta rimborso". Ritorna quanti ne ha scritti davvero. */

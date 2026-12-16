@@ -31,6 +31,13 @@ export type RigaRecesso = {
   riga: number;
   advisor: string;
   nome: string;
+  /**
+   * LA COLONNA D, "MAIL". Vuota su tutte e 195 le righe al 16 dicembre 2026,
+   * e si legge lo stesso: appena Mary comincia a compilarla, l'aggancio passa
+   * da solo dall'omonimia del nome all'uguaglianza dell'indirizzo, senza che
+   * nessuno debba rimettere mano a questo codice. Vedi `agganciaRecessi`.
+   */
+  email: string;
   importo: number;
   percorso: string;
   /** Compilata su poche righe, ma quando c'e' aiuta a scegliere il Boom. */
@@ -120,6 +127,7 @@ export async function righeRecessi(): Promise<RigaRecesso[]> {
       riga: i + 3,
       advisor: (c[0] ?? "").trim(),
       nome,
+      email: (c[3] ?? "").trim().toLowerCase(),
       importo: soldi(c[4]),
       percorso: (c[5] ?? "").trim(),
       dataPagamento: (c[7] ?? "").trim()
