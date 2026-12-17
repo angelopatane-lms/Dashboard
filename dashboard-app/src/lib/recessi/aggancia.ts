@@ -55,9 +55,22 @@ export type Agganciato = {
    * cifra andrebbe divisa, ma quelle righe oggi non agganciano affatto: quando
    * lo faranno, la ripartizione si decide QUI e non altrove.
    */
-  rimborsi: { id: string; importo: number }[];
+  rimborsi: { id: string; importo: number; data: string }[];
   dataPagamento: string;
   faseAttuale: string;
+  /**
+   * SE SU HUBSPOT NON MANCA PIU' NIENTE per questa riga.
+   *
+   * Non basta la fase: un Boom a "Richiesta rimborso" senza la cifra e'
+   * mezzo scritto, e il vecchio filtro - che guardava solo la fase - lo
+   * avrebbe saltato per sempre. Completo vuol dire tutti e tre: fase, cifra
+   * e, quando il foglio la porta, anche la data.
+   *
+   * Una riga a cui manca solo la data perche' il foglio non ce l'ha ancora
+   * resta incompleta apposta: e' cosi' che il giro notturno continua a
+   * riprovarla finche' Mary non la scrive.
+   */
+  completo: boolean;
   /** Per quale strada si e' agganciato: si legge nella risposta di `?prova=si`. */
   come: string;
 };
@@ -102,7 +115,16 @@ const soloParole = (s: string) =>
     .sort()
     .join(" ");
 
-type BoomLetto = { id: string; importo: number; dataPagamento: string; fase: string };
+type BoomLetto = {
+  id: string;
+  importo: number;
+  dataPagamento: string;
+  fase: string;
+  /** Quanto risulta gia' rimborsato su HubSpot: vuoto se non l'abbiamo mai scritto. */
+  rimborso: string;
+  /** La data del rimborso gia' scritta su HubSpot, se c'e'. */
+  dataRimborso: string;
+};
 type TrattativaLetta = { id: string; importo: number; boom: BoomLetto[] };
 
 /**
@@ -148,7 +170,18 @@ async function trattativeDelContatto(token: string, idContatto: string): Promise
     const d = await hubspot(token, `${API}/crm/v3/objects/${BOOM}/batch/read`, {
       method: "POST",
       body: JSON.stringify({
-        properties: ["importo", "data_di_pagamento", "boom_stage", "hubspot_owner_id"],
+        properties: [
+          "importo",
+          "data_di_pagamento",
+          "boom_stage",
+          "hubspot_owner_id",
+          // Si leggono per sapere cosa manca: un Boom gia' a "Richiesta
+          // rimborso" ma senza la cifra va comunque riscritto, altrimenti il
+          // filtro sulla fase lo salterebbe per sempre. Il 17 dicembre 2026
+          // erano 125 Boom a quello stato e nessuno con la cifra.
+          "importo_rimborsato",
+          "data_rimborso"
+        ],
         inputs: tutti.slice(i, i + 100).map((id) => ({ id }))
       })
     });
@@ -157,7 +190,9 @@ async function trattativeDelContatto(token: string, idContatto: string): Promise
         id: String(b.id),
         importo: Number(b.properties?.importo) || 0,
         dataPagamento: String(b.properties?.data_di_pagamento ?? "").slice(0, 10),
-        fase: String(b.properties?.boom_stage ?? "")
+        fase: String(b.properties?.boom_stage ?? ""),
+        rimborso: String(b.properties?.importo_rimborsato ?? "").trim(),
+        dataRimborso: String(b.properties?.data_rimborso ?? "").slice(0, 10)
       });
     }
   }
@@ -286,11 +321,14 @@ export async function agganciaRecessi(token: string, righe: RigaRecesso[]): Prom
       boomId: lista[0].id,
       boomIds: lista.map((b) => b.id),
       importoBoom: lista.reduce((somma, b) => somma + b.importo, 0),
-      rimborsi: lista.map((b) => ({ id: b.id, importo: b.importo })),
+      rimborsi: lista.map((b) => ({ id: b.id, importo: b.importo, data: riga.dataRimborso })),
       dataPagamento: lista[0].dataPagamento,
       // SOLO SE SONO GIA' MARCATI TUTTI si considera fatto: basta un Boom
       // ancora da marcare perche' la riga debba essere scritta.
       faseAttuale: lista.every((b) => b.fase === RECESSED) ? RECESSED : "",
+      completo: lista.every(
+        (b) => b.fase === RECESSED && b.rimborso !== "" && (!riga.dataRimborso || b.dataRimborso !== "")
+      ),
       come: comeNome + come
     });
 
@@ -335,14 +373,19 @@ export async function agganciaRecessi(token: string, righe: RigaRecesso[]): Prom
 }
 
 /**
- * Marca i Boom come "Richiesta rimborso" E scrive quanto e' stato restituito.
+ * Marca i Boom come "Richiesta rimborso", scrive quanto e' stato restituito
+ * e quando.
  *
- * DUE CAMPI E NON UNO, perche' fanno due mestieri diversi: `boom_stage` dice
+ * TRE CAMPI E NON UNO, perche' fanno tre mestieri diversi: `boom_stage` dice
  * CHE la vendita e' stata disfatta - ed e' quello che le pagine squadre gia'
  * leggono per la colonna Storni - mentre `importo_rimborsato` dice QUANTO, che
- * il marchio acceso/spento non sa esprimere. Senza la cifra, caricato e
- * fatturato restano per forza lordi: si sa che c'e' stato un recesso, non di
- * quanto ha alleggerito il mese.
+ * il marchio acceso/spento non sa esprimere, e `data_rimborso` dice QUANDO.
+ * Senza la cifra, caricato e fatturato restano per forza lordi: si sa che c'e'
+ * stato un recesso, non di quanto ha alleggerito il mese. Senza la data non si
+ * sa QUALE mese alleggerire, e non si puo' usare quella in cui lo scopriamo
+ * noi: marcando oggi 26 recessi vecchi di due anni, `date_entered_boom_stage_recessed`
+ * scriverebbe dicembre 2026 su tutti e scaricherebbe 125.662 euro su un mese
+ * solo. La data vera la porta il foglio, colonna I.
  *
  * NON SI CREANO BOOM NEGATIVI al posto di questo. La riga 413 di
  * `lib/squadre/boom.ts` fa `chiusure += 1` per ogni Boom che incontra: un Boom
@@ -354,7 +397,7 @@ export async function agganciaRecessi(token: string, righe: RigaRecesso[]): Prom
  */
 export async function marcaRecessed(
   token: string,
-  rimborsi: { id: string; importo: number }[]
+  rimborsi: { id: string; importo: number; data: string }[]
 ): Promise<number> {
   let scritti = 0;
   for (let i = 0; i < rimborsi.length; i += 100) {
@@ -363,7 +406,14 @@ export async function marcaRecessed(
       body: JSON.stringify({
         inputs: rimborsi.slice(i, i + 100).map((r) => ({
           id: r.id,
-          properties: { boom_stage: RECESSED, importo_rimborsato: r.importo }
+          properties: {
+            boom_stage: RECESSED,
+            importo_rimborsato: r.importo,
+            // LA DATA SOLO SE IL FOGLIO CE L'HA. Scriverla a vuoto non
+            // significherebbe "non so quando", significherebbe cancellare
+            // quella che magari c'era gia'.
+            ...(r.data ? { data_rimborso: r.data } : {})
+          }
         }))
       })
     });

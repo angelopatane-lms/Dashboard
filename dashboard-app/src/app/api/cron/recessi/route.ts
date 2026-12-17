@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/lib/db";
 import { chiaveNome } from "@/lib/nomi";
-import { agganciaRecessi, marcaRecessed, righeRecessi, RECESSED } from "@/lib/recessi/aggancia";
+import { agganciaRecessi, marcaRecessed, righeRecessi } from "@/lib/recessi/aggancia";
 
 /**
  * I RECESSI DEL FOGLIO DI MARY, PORTATI SU HUBSPOT OGNI NOTTE.
@@ -44,6 +44,14 @@ async function tabella() {
       quando   timestamptz NOT NULL DEFAULT now()
     )
   `);
+  // LE DUE COLONNE NUOVE, aggiunte il 17 dicembre 2026 insieme alla data del
+  // rimborso. `completa` dice se su HubSpot non manca piu' niente per quella
+  // riga; `data_foglio` ricorda la data che il foglio portava quando l'abbiamo
+  // scritta, ed e' quella che fa riprovare una riga quando Mary la aggiunge o
+  // la corregge - senza, una riga gia' vista non verrebbe mai piu' guardata e
+  // la data arriverebbe troppo tardi per sempre.
+  await getDb().query(`ALTER TABLE recessi_marcati ADD COLUMN IF NOT EXISTS completa boolean NOT NULL DEFAULT false`);
+  await getDb().query(`ALTER TABLE recessi_marcati ADD COLUMN IF NOT EXISTS data_foglio text`);
 }
 
 const chiaveRiga = (nome: string, importo: number) => `${chiaveNome(nome)}|${Math.round(importo)}`;
@@ -62,9 +70,27 @@ export async function GET(req: NextRequest) {
     await tabella();
     const righe = await righeRecessi();
 
-    const { rows } = await getDb().query<{ chiave: string }>(`SELECT chiave FROM recessi_marcati`);
-    const viste = new Set(rows.map((r) => r.chiave));
-    const nuove = tutto ? righe : righe.filter((r) => !viste.has(chiaveRiga(r.nome, r.importo)));
+    const { rows } = await getDb().query<{ chiave: string; completa: boolean; data_foglio: string | null }>(
+      `SELECT chiave, completa, data_foglio FROM recessi_marcati`
+    );
+    const viste = new Map(rows.map((r) => [r.chiave, r]));
+
+    /**
+     * Quali righe vale la pena guardare stanotte.
+     *
+     * Mai vista, oppure vista ma rimasta a meta', oppure - ed e' il caso che
+     * questa rotta aspetta ogni notte - il foglio adesso porta una data di
+     * rimborso diversa da quella che aveva quando l'abbiamo scritta. Mary sta
+     * compilando quella colonna adesso: il 17 dicembre 2026 le date sono
+     * passate da 91 a 146 nel giro di poche ore, e 60 righe sono ancora senza.
+     */
+    const daRifare = (r: { nome: string; importo: number; dataRimborso: string }) => {
+      const m = viste.get(chiaveRiga(r.nome, r.importo));
+      if (!m) return true;
+      if (!m.completa) return true;
+      return !!r.dataRimborso && r.dataRimborso !== (m.data_foglio ?? "");
+    };
+    const nuove = tutto ? righe : righe.filter(daRifare);
 
     if (!nuove.length) {
       return NextResponse.json({
@@ -75,7 +101,11 @@ export async function GET(req: NextRequest) {
     }
 
     const esito = await agganciaRecessi(token, nuove);
-    const daMarcare = esito.agganciati.filter((a) => a.faseAttuale !== RECESSED);
+    // NON PIU' SOLO LA FASE. Il filtro vecchio - "salta chi e' gia' a
+    // recessed" - lasciava fuori per sempre i Boom marcati prima che
+    // esistesse `importo_rimborsato`: il 17 dicembre 2026 erano 125, tutti
+    // senza la cifra. Adesso si guarda se manca qualcosa davvero.
+    const daMarcare = esito.agganciati.filter((a) => !a.completo);
 
     if (prova) {
       return NextResponse.json({
@@ -92,6 +122,7 @@ export async function GET(req: NextRequest) {
         daRimborsare: Math.round(
           daMarcare.reduce((s, a) => s + a.rimborsi.reduce((x, r) => x + r.importo, 0), 0)
         ),
+        senzaData: daMarcare.filter((a) => !a.riga.dataRimborso).length,
         senzaContatto: esito.senzaContatto,
         senzaBoom: esito.senzaBoom,
         ambigui: esito.ambigui,
@@ -105,31 +136,49 @@ export async function GET(req: NextRequest) {
     // La mappa serve a non scrivere due volte lo stesso Boom: due righe del
     // foglio possono finire sulla stessa vendita, e un batch con l'id ripetuto
     // e' un invito a scrivere due cifre diverse sulla stessa casella.
-    const perId = new Map<string, number>();
-    for (const a of daMarcare) for (const r of a.rimborsi) perId.set(r.id, r.importo);
+    const perId = new Map<string, { importo: number; data: string }>();
+    for (const a of daMarcare) for (const r of a.rimborsi) perId.set(r.id, { importo: r.importo, data: r.data });
     const idDaMarcare = [...perId.keys()];
     const scritti = idDaMarcare.length
-      ? await marcaRecessed(token, [...perId].map(([id, importo]) => ({ id, importo })))
+      ? await marcaRecessed(token, [...perId].map(([id, v]) => ({ id, importo: v.importo, data: v.data })))
       : 0;
 
     // La memoria si scrive DOPO: se la scrittura su HubSpot fallisce, la
     // riga resta nuova e la notte dopo si riprova.
     const db = getDb();
     for (const a of esito.agganciati) {
+      // SCRITTI ADESSO, quindi completi: fase e cifra ci sono di sicuro, e la
+      // data c'e' se il foglio la portava. `data_foglio` registra proprio
+      // quella, cosi' domani si riconosce se e' cambiata.
+      // Solo se il batch e' andato PER INTERO: se anche un Boom non si e'
+      // scritto, nessuna riga si dichiara completa e domani si rifa' tutto.
+      // Dire "fatto" quando non e' fatto e' il modo di non accorgersene mai.
+      const completa = a.completo || scritti === idDaMarcare.length;
       await db.query(
-        `INSERT INTO recessi_marcati (chiave, boom_id, importo) VALUES ($1, $2, $3)
-         ON CONFLICT (chiave) DO UPDATE SET boom_id = EXCLUDED.boom_id, quando = now()`,
-        [chiaveRiga(a.riga.nome, a.riga.importo), a.boomId, a.importoBoom]
+        `INSERT INTO recessi_marcati (chiave, boom_id, importo, completa, data_foglio) VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (chiave) DO UPDATE SET boom_id = EXCLUDED.boom_id, completa = EXCLUDED.completa,
+           data_foglio = EXCLUDED.data_foglio, quando = now()`,
+        [
+          chiaveRiga(a.riga.nome, a.riga.importo),
+          a.boomId,
+          a.importoBoom,
+          completa,
+          a.riga.dataRimborso || null
+        ]
       );
     }
     // Anche quelle che non si agganciano: senza, si ritentano ogni notte.
     for (const r of nuove) {
       const k = chiaveRiga(r.nome, r.importo);
       if (esito.agganciati.some((a) => chiaveRiga(a.riga.nome, a.riga.importo) === k)) continue;
+      // Si segnano come complete: su una riga che non aggancia non c'e'
+      // niente da scrivere, e ritentarla ogni notte costerebbe una ricerca
+      // contatto a vuoto per sempre. Chi corregge un nome nel foglio rilancia
+      // la rotta con `?tutto=si`.
       await db.query(
-        `INSERT INTO recessi_marcati (chiave, boom_id, importo) VALUES ($1, NULL, $2)
-         ON CONFLICT (chiave) DO NOTHING`,
-        [k, Math.round(r.importo)]
+        `INSERT INTO recessi_marcati (chiave, boom_id, importo, completa, data_foglio) VALUES ($1, NULL, $2, true, $3)
+         ON CONFLICT (chiave) DO UPDATE SET completa = true, data_foglio = EXCLUDED.data_foglio, quando = now()`,
+        [k, Math.round(r.importo), r.dataRimborso || null]
       );
     }
 

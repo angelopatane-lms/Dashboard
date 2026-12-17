@@ -32,16 +32,40 @@ export type RigaRecesso = {
   advisor: string;
   nome: string;
   /**
-   * LA COLONNA D, "MAIL". Vuota su tutte e 195 le righe al 16 dicembre 2026,
-   * e si legge lo stesso: appena Mary comincia a compilarla, l'aggancio passa
-   * da solo dall'omonimia del nome all'uguaglianza dell'indirizzo, senza che
-   * nessuno debba rimettere mano a questo codice. Vedi `agganciaRecessi`.
+   * LA COLONNA D, "MAIL". Era vuota su tutte e 195 le righe fino al 16
+   * dicembre 2026; il 17 ne sono state scritte 155, ricavate dalle schede
+   * mensili del foglio stesso e, per quelle che li' non c'erano, da HubSpot
+   * passando per Contratti e Paganti. L'aggancio e' passato da solo
+   * dall'omonimia del nome all'uguaglianza dell'indirizzo: le righe
+   * agganciate sono salite da 110 a 139 e le ambigue sono scese a zero.
+   * Vedi `agganciaRecessi`.
    */
   email: string;
   importo: number;
   percorso: string;
   /** Compilata su poche righe, ma quando c'e' aiuta a scegliere il Boom. */
   dataPagamento: string;
+  /**
+   * LA COLONNA I, "DATA RIMBORSO": quando i soldi sono usciti davvero.
+   *
+   * E' LEI A DECIDERE IN CHE MESE UN RECESSO TOGLIE I SOLDI, deciso da Angelo
+   * il 17 dicembre 2026: si toglie nel mese in cui escono, non in quello
+   * della vendita - cosi' i mesi gia' chiusi e gia' mandati al CEO non
+   * cambiano a posteriori - e nemmeno in quello in cui lo scopriamo noi,
+   * che sarebbe sempre dicembre per tutti.
+   *
+   * LA COLONNA J, "ESEGUITO", NON SI LEGGE. Direbbe la stessa cosa in forma
+   * di spunta, ma Mary non la sta usando: al 17 dicembre 2026 risultavano
+   * TRUE solo 72 righe su 206 e nessuna dopo novembre 2025, mentre tutte le
+   * righe dell'elenco sono rimborsi eseguiti. Una colonna che non viene
+   * aggiornata non e' un dato, e' una trappola.
+   *
+   * VUOTA SU 60 RIGHE su 206 al 17 dicembre, e Mary la sta compilando: finche'
+   * manca, il recesso si registra lo stesso con il suo importo, ma non si
+   * puo' attribuire a nessun mese. Il giro notturno riprova finche' non
+   * arriva.
+   */
+  dataRimborso: string;
 };
 
 const base64url = (v: Buffer | string) =>
@@ -93,6 +117,18 @@ async function accessToken(): Promise<string> {
   return d.access_token;
 }
 
+/**
+ * Le date del foglio sono scritte all'italiana, 31/12/2026, e vanno rese come
+ * le vuole HubSpot, 2026-12-31. Quello che non e' una data si butta senza
+ * fare storie: fino al 17 dicembre 2026 in quella colonna c'erano anche
+ * "SELLA STORNATA", "Sequra" e cinque importi finiti nella casella sbagliata.
+ * Mary li ha tolti, ma la prudenza costa una riga.
+ */
+const giorno = (v: unknown) => {
+  const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(String(v ?? "").trim());
+  return m ? `${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}` : "";
+};
+
 const soldi = (v: unknown) => {
   const n = Number(
     String(v ?? "")
@@ -130,7 +166,8 @@ export async function righeRecessi(): Promise<RigaRecesso[]> {
       email: (c[3] ?? "").trim().toLowerCase(),
       importo: soldi(c[4]),
       percorso: (c[5] ?? "").trim(),
-      dataPagamento: (c[7] ?? "").trim()
+      dataPagamento: (c[7] ?? "").trim(),
+      dataRimborso: giorno(c[8])
     });
   });
   return fuori;
