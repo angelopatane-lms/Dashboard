@@ -51,6 +51,10 @@
     {
       "path": "/api/cron/assegnazioni",
       "schedule": "0 7-20 * * *"
+    },
+    {
+      "path": "/api/cron/appuntamenti-disdetti",
+      "schedule": "50 21 * * *"
     }
   ]
 }
