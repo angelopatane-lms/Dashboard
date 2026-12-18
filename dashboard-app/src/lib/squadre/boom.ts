@@ -296,16 +296,13 @@ export async function calcolaBoom(
     BOOM,
     [
       /**
-       * NESSUN LIMITE INDIETRO, e non e' una svista.
+       * SOLO I MESI DELLA FINESTRA.
        *
-       * Per il caricato basterebbero i mesi della finestra. Ma il guadagno
-       * deve sapere quanto di un mese vecchio era GIA' tornato indietro
-       * prima di questo rimborso: senza, due rimborsi parziali contro lo
-       * stesso agosto, arrivati in mesi diversi, farebbero scendere due
-       * volte dallo stesso gradino di fascia. Sono poco piu' di cento righe
-       * in tutto - i Boom rimborsati con data esistono da novembre 2024 - e
-       * costano una pagina di ricerca.
+       * Un rimborso pesa nel mese in cui arriva e in nessun altro, quindi i
+       * rimborsi piu' vecchi non servono a niente: non c'e' piu' nessun mese
+       * passato da ricalcolare. Vedi `storni`.
        */
+      { propertyName: "data_rimborso", operator: "GTE", value: String(estremiMesi.da) },
       { propertyName: "data_rimborso", operator: "LT", value: String(estremiMesi.a) }
     ],
     [
@@ -328,16 +325,51 @@ export async function calcolaBoom(
     400
   );
 
+  /**
+   * LE VENDITE ANNULLATE: rimborsate entro 14 giorni, nello stesso mese.
+   *
+   * L'Allegato A Setter v2.2 (sez. 2.1) dice che una vendita rimborsata
+   * entro 14 giorni dalla data di pagamento "non e' considerata valida ai
+   * fini dei conteggi". Non e' uno storno: e' una vendita che non c'e' mai
+   * stata. Non conta come chiusura - quindi il gettone da 100 euro non si
+   * paga - e non entra nell'incassato di nessuno. Sparisce, con il suo
+   * rimborso: non si toglie da una colonna per rimetterla nell'altra.
+   *
+   * SOLO SE IL RIMBORSO CADE NELLO STESSO MESE. La sez. 2.3 vieta di
+   * riaprire un mese gia' chiuso, e vince: una vendita del 28 rimborsata il
+   * 5 del mese dopo resta contata dov'era - la sua chiusura, il suo gettone
+   * - e il suo importo si toglie dall'incassato del mese in cui il rimborso
+   * arriva, come ogni altro storno.
+   */
+  const GIORNI_ANNULLAMENTO = 14;
+  const giorniTra = (da: string, a: string) =>
+    (Date.parse(`${a}T00:00:00Z`) - Date.parse(`${da}T00:00:00Z`)) / 86_400_000;
+  const annullati = new Set(
+    rimborsi
+      .filter((b) => {
+        if ((b.properties.boom_stage ?? "").trim() !== RIMBORSO) return false;
+        if (!b.properties.data_di_pagamento || !b.properties.data_rimborso) return false;
+        const pagato = giornoRoma(b.properties.data_di_pagamento);
+        const reso = giornoRoma(b.properties.data_rimborso);
+        if (meseDi(pagato) !== meseDi(reso)) return false;
+        const quanti = giorniTra(pagato, reso);
+        return quanti >= 0 && quanti <= GIORNI_ANNULLAMENTO;
+      })
+      .map((b) => b.id)
+  );
+  const incassiVeri = incassi.filter((b) => !annullati.has(b.id));
+  const rimborsiVeri = rimborsi.filter((b) => !annullati.has(b.id));
+
   // IL RIPIEGO VALE PER TUTTI E DUE I GRUPPI, in una chiamata sola: un Boom
   // rimborsato senza setter scritto ha lo stesso buco di un incasso, e
   // chiederlo due volte sarebbe due giri di HubSpot per la stessa risposta.
-  const senzaSetter = [...incassi, ...rimborsi]
+  const senzaSetter = [...incassiVeri, ...rimborsiVeri]
     .filter((b) => !(b.properties.setter ?? "").trim())
     .map((b) => (b.properties.id_trattativa ?? "").trim())
     .filter(Boolean);
   const dedotti = senzaSetter.length ? await setterDalleTrattative(token, senzaSetter) : new Map();
   racconta(
-    `incassi: ${incassi.length}, rimborsi: ${rimborsi.length}, senza setter ${senzaSetter.length}, dedotti ${dedotti.size}`
+    `incassi: ${incassiVeri.length}, rimborsi: ${rimborsiVeri.length}, annullati entro ${GIORNI_ANNULLAMENTO} giorni: ${annullati.size}, senza setter ${senzaSetter.length}, dedotti ${dedotti.size}`
   );
 
   /** Il vocabolario del filtro: le categorie che una squadra ha davvero. */
@@ -345,23 +377,23 @@ export async function calcolaBoom(
 
   const giorni: Record<string, Record<string, SoldiDiPersona>> = {};
   /**
-   * GLI STORNI, CON DUE MESI NELLA CHIAVE: "rimborso|vendita".
+   * GLI STORNI, CON IL MESE DEL RIMBORSO PER CHIAVE.
    *
    * Stessa forma di `giorni` - le stesse scatole, le stesse categorie, lo
-   * stesso ripiano dei contatti personali - ma la chiave porta tutti e due i
-   * mesi, perche' le due domande che si fanno a uno storno hanno risposte
-   * diverse.
+   * stesso ripiano dei contatti personali - ma la chiave e' il mese, non il
+   * giorno, perche' uno storno appartiene al mese intero.
    *
-   * IL CARICATO guarda il mese del RIMBORSO: i soldi sono usciti allora.
-   * IL GUADAGNO guarda il mese della VENDITA. Regola di Angelo, 18 dicembre
-   * 2026: se il rimborso cade nello stesso mese della vendita, quel mese si
-   * rifa' netto, fascia compresa. Se arriva dopo, il mese corrente non si
-   * tocca - la sua fascia resta quella delle sue vendite - e si rifa' invece
-   * il conto del mese di provenienza, riprendendosi anche la percentuale in
-   * piu' se quella vendita faceva scattare lo scaglione successivo.
+   * IL MESE E' QUELLO IN CUI I SOLDI SONO USCITI, mai quello della vendita.
+   * Allegato A Setter v2.2 (sez. 2.3): "i bonus gia' maturati e riconosciuti
+   * nei mesi precedenti NON vengono mai stornati retroattivamente";
+   * l'importo della vendita tornata indietro si sottrae dall'incassato del
+   * mese corrente, e lo scaglione che si ricalcola e' solo quello del mese
+   * corrente. Il Piano Provvigionale Advisor dice lo stesso per gli advisor:
+   * i cedolini chiusi non si riaprono.
    *
-   * Due blocchi separati sarebbero stati due classificazioni da tenere
-   * d'accordo; una chiave composta e' una somma sola, letta in due modi.
+   * Quindi il mese della vendita qui non serve a nessuno: serve solo prima,
+   * per decidere se la vendita e' da annullare del tutto (vedi
+   * `annullati`), e li' finisce il suo compito.
    */
   const storni: Record<string, Record<string, SoldiDiPersona>> = {};
 
@@ -449,20 +481,18 @@ export async function calcolaBoom(
    * e cosa si scrive in fondo.
    */
   const lavoro = [
-    ...incassi.map((b) => ({
+    ...incassiVeri.map((b) => ({
       b,
       dest: giorni,
       chiave: giornoRoma(b.properties.data_di_pagamento),
       storno: false
     })),
-    ...rimborsi.map((b) => {
-      const rimborso = meseDi(giornoRoma(b.properties.data_rimborso));
-      // SENZA DATA DI PAGAMENTO si tratta come vendita dello stesso mese: e'
-      // il caso che non chiede nessuna ripresa su mesi passati, quindi e'
-      // l'ipotesi che non inventa soldi da togliere a nessuno.
-      const vendita = meseDi(giornoRoma(b.properties.data_di_pagamento)) || rimborso;
-      return { b, dest: storni, chiave: rimborso && `${rimborso}|${vendita}`, storno: true };
-    })
+    ...rimborsiVeri.map((b) => ({
+      b,
+      dest: storni,
+      chiave: meseDi(giornoRoma(b.properties.data_rimborso)),
+      storno: true
+    }))
   ];
 
   for (const { b, dest, chiave, storno } of lavoro) {
@@ -618,17 +648,9 @@ export async function calcolaBoom(
   // ANCHE CHI COMPARE SOLO PER UNO STORNO: una persona che in questo periodo
   // non ha venduto niente ma si e' vista disdire una vendita vecchia ha
   // comunque una riga, e senza il suo nome la riga non si leggerebbe.
-  // Gli storni vecchi stanno nel blocco per far tornare i conti del guadagno,
-  // ma una riga nella finestra non ce l'hanno: il loro nome non serve.
-  const dentroLaFinestra = (chiave: string) => {
-    const mese = chiave.split("|")[0];
-    return mese >= mesi.da && mese <= mesi.a;
-  };
   const usati = new Set([
     ...Object.values(giorni).flatMap((p) => Object.keys(p)),
-    ...Object.entries(storni)
-      .filter(([k]) => dentroLaFinestra(k))
-      .flatMap(([, p]) => Object.keys(p))
+    ...Object.values(storni).flatMap((p) => Object.keys(p))
   ]);
   return {
     letto: new Date().toISOString(),
