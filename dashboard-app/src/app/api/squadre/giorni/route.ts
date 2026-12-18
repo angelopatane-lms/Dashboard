@@ -44,7 +44,11 @@ export async function GET(req: NextRequest) {
   const da = q.get("da") ?? piuGiorni(a, -(quanti - 1));
 
   try {
-    const uscita = await calcolaFinestra(token, da, a);
+    // CHI APRE UNA PAGINA CHIEDE `latenza=0`: vedi `conLatenza` in
+    // finestra.ts. Il valore di prima - senza il parametro si calcola tutto -
+    // resta quello del giro automatico, che e' l'unico a doverla rifare.
+    const conLatenza = q.get("latenza") !== "0";
+    const uscita = await calcolaFinestra(token, da, a, () => {}, conLatenza);
     return NextResponse.json(uscita, { headers: { "Cache-Control": "no-store" } });
   } catch (e) {
     const perche = e instanceof Error ? e.message : String(e);

@@ -460,11 +460,26 @@ export async function dalFoglio(da: string, a: string): Promise<DalFoglio> {
  * Non scrive niente e non sa dove finira' il risultato: lo script lo mette su
  * file, la rotta lo manda per rete.
  */
+/**
+ * `conLatenza` FALSE QUANDO SI APRE UNA PAGINA, true per il giro automatico.
+ *
+ * L'attesa prima della prima chiamata costa 36 secondi anche su una finestra
+ * di due giorni, perche' per risalire all'assegnazione guarda indietro
+ * novanta giorni comunque: il 18 dicembre 2026 leggeva 4.144 contatti e
+ * 26.774 chiamate per tirare fuori 158 attese. Era il 98% dell'attesa di chi
+ * apriva una pagina squadre - 33 secondi, di cui mezzo di calcolo.
+ *
+ * E' lo stesso difetto che i Boom avevano prima del 28 novembre 2026, con la
+ * stessa cura: il pezzo caro vive nella fotografia. Il giro orario lo rifa',
+ * quindi i due riquadri sono vecchi al massimo di un'ora, e tutto il resto
+ * della pagina resta dal vivo. Scelta di Angelo, 18 dicembre 2026.
+ */
 export async function calcolaFinestra(
   token: string,
   da: string,
   a: string,
-  racconta: (riga: string) => void = () => {}
+  racconta: (riga: string) => void = () => {},
+  conLatenza = true
 ): Promise<Finestra> {
   const giorni: string[] = [];
   for (let g = da; g <= a; g = piuGiorni(g, 1)) giorni.push(g);
@@ -682,8 +697,9 @@ export async function calcolaFinestra(
   //    dal CRM: vedi `latenza-serie.ts`. Se fallisce si va avanti lo stesso:
   //    e' una colonna in piu' su due riquadri, non vale far saltare tutta la
   //    fotografia della notte.
+  if (!conLatenza) racconta("  attese per serie: saltate, le rifa' il giro automatico");
   try {
-    const perSerie = await latenzaPerSerie(token, da, a, racconta);
+    const perSerie = conLatenza ? await latenzaPerSerie(token, da, a, racconta) : {};
     let messe = 0;
     for (const [giorno, perPersona] of Object.entries(perSerie)) {
       for (const [id, categorie] of Object.entries(perPersona)) {
