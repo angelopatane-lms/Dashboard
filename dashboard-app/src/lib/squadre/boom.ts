@@ -136,7 +136,44 @@ export type BoomFinestra = {
   finestra: { da: string; a: string };
   nomi: Record<string, string>;
   giorni: Record<string, Record<string, SoldiDiPersona>>;
+  /**
+   * GLI STORNI, PER MESE DEL RIMBORSO E NON PER GIORNO DELLA VENDITA.
+   *
+   * Deciso da Angelo il 18 dicembre 2026, ed e' il motivo per cui questo
+   * blocco esiste accanto a `giorni` invece di stare dentro.
+   *
+   * La data che conta e' quella in cui i soldi sono usciti, non quella in cui
+   * erano entrati: un mese gia' chiuso - su cui le provvigioni sono state
+   * liquidate - non si riscrive perche' a dicembre qualcuno ha disdetto una
+   * vendita di giugno. In cambio, il mese in cui il rimborso parte se lo
+   * prende tutto.
+   *
+   * LA CHIAVE E' IL MESE, "2026-12", non un giorno. Lo storno non e' un fatto
+   * di una giornata: Mary paga quando paga, e quella data dice solo quando il
+   * bonifico e' uscito. Qualunque finestra dentro un mese deve vedere lo
+   * storno di quel mese intero, altrimenti guardando "questa settimana" il
+   * caricato tornerebbe su e giu' a seconda di dove cade un bonifico.
+   *
+   * Conseguenza da tenere a mente: le parti non fanno il tutto. Quattro viste
+   * settimanali di dicembre mostrano quattro volte lo storno di dicembre. E'
+   * inevitabile se lo storno appartiene al mese, ed e' il prezzo di non far
+   * ballare il numero.
+   *
+   * Dentro ogni cella si riempiono solo `storni` (quante vendite sono tornate
+   * indietro) e `vendutoStornato` (quanti euro): gli altri campi restano a
+   * zero, perche' un rimborso non e' una vendita e non va sommato a niente.
+   */
+  storni: Record<string, Record<string, SoldiDiPersona>>;
 };
+
+/** Il mese "2026-12" di un giorno "2026-12-18". */
+const meseDi = (giorno: string): string => giorno.slice(0, 7);
+
+/** Il mese dopo: "2026-12" -> "2027-01". */
+function meseDopo(mese: string): string {
+  const [y, m] = mese.split("-").map(Number);
+  return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, "0")}`;
+}
 
 const vuoti = (): Soldi => ({
   chiusure: 0,
@@ -235,17 +272,68 @@ export async function calcolaBoom(
     400
   );
 
-  const senzaSetter = incassi
+  /**
+   * I BOOM RIMBORSATI NEI MESI CHE LA FINESTRA TOCCA.
+   *
+   * Sono un'altra gente da quelli qui sopra: la vendita puo' essere di giugno
+   * e il rimborso di dicembre, quindi questi record la prima ricerca non li
+   * vede. Si chiedono per `data_rimborso`, dal primo giorno del primo mese
+   * toccato all'ultimo dell'ultimo - non dal primo giorno della finestra -
+   * perche' lo storno appartiene al mese intero (vedi `storni` nel tipo).
+   *
+   * LE STESSE PROPRIETA' DELLA PRIMA LETTURA, piu' le due del rimborso: lo
+   * storno deve sapere dire proprietario, prodotto, campagna e tipo di
+   * vendita come lo sa dire l'incasso, altrimenti finisce nella riga
+   * sbagliata o scavalca il filtro delle vendite da evento.
+   */
+  const mesi = { da: meseDi(da), a: meseDi(a) };
+  const estremiMesi = {
+    da: estremiRoma(`${mesi.da}-01`).da,
+    a: estremiRoma(`${meseDopo(mesi.a)}-01`).da
+  };
+  const rimborsi = await sfoglia(
+    token,
+    BOOM,
+    [
+      { propertyName: "data_rimborso", operator: "GTE", value: String(estremiMesi.da) },
+      { propertyName: "data_rimborso", operator: "LT", value: String(estremiMesi.a) }
+    ],
+    [
+      "data_rimborso",
+      "importo_rimborsato",
+      "importo",
+      "tipologia_di_incasso",
+      "boom_stage",
+      "hubspot_owner_id",
+      "setter",
+      "id_trattativa",
+      "prodotto",
+      "id_campagna_track",
+      "id_campagna_track_last",
+      "hs_createdate",
+      "tipo_di_vendita"
+    ],
+    400
+  );
+
+  // IL RIPIEGO VALE PER TUTTI E DUE I GRUPPI, in una chiamata sola: un Boom
+  // rimborsato senza setter scritto ha lo stesso buco di un incasso, e
+  // chiederlo due volte sarebbe due giri di HubSpot per la stessa risposta.
+  const senzaSetter = [...incassi, ...rimborsi]
     .filter((b) => !(b.properties.setter ?? "").trim())
     .map((b) => (b.properties.id_trattativa ?? "").trim())
     .filter(Boolean);
   const dedotti = senzaSetter.length ? await setterDalleTrattative(token, senzaSetter) : new Map();
-  racconta(`incassi: ${incassi.length}, senza setter ${senzaSetter.length}, dedotti ${dedotti.size}`);
+  racconta(
+    `incassi: ${incassi.length}, rimborsi: ${rimborsi.length}, senza setter ${senzaSetter.length}, dedotti ${dedotti.size}`
+  );
 
   /** Il vocabolario del filtro: le categorie che una squadra ha davvero. */
   const sueCategorie = new Set(CATEGORIE_PRODOTTO.map((c) => c.etichetta));
 
   const giorni: Record<string, Record<string, SoldiDiPersona>> = {};
+  /** Gli storni, per mese del rimborso. Stessa forma, altra chiave. */
+  const storni: Record<string, Record<string, SoldiDiPersona>> = {};
 
   /**
    * LA SCATOLA IN CUI VA QUESTO INCASSO: il telefono o l'evento.
@@ -255,11 +343,16 @@ export async function calcolaBoom(
    * in quel giorno ha venduto soltanto in sala deve comunque avere la sua
    * riga - con i due lati a zero, che e' la risposta giusta per il telefono.
    */
-  const scatola = (giorno: string, chi: string, daEvento: boolean): ScatolaSoldi | null => {
+  const scatola = (
+    dest: Record<string, Record<string, SoldiDiPersona>>,
+    chiave: string,
+    chi: string,
+    daEvento: boolean
+  ): ScatolaSoldi | null => {
     const id = (chi ?? "").trim();
     if (!id) return null;
-    giorni[giorno] ??= {};
-    const cella = (giorni[giorno][id] ??= { advisor: vuoti(), setter: vuoti() });
+    dest[chiave] ??= {};
+    const cella = (dest[chiave][id] ??= { advisor: vuoti(), setter: vuoti() });
     if (!daEvento) return cella;
     return (cella.evento ??= { advisor: vuoti(), setter: vuoti() });
   };
@@ -294,25 +387,73 @@ export async function calcolaBoom(
    * domanda a cui risponde e' una sola - quanto ha incassato su contatti
    * suoi - e un dizionario per prodotto raddoppierebbe il peso per niente.
    */
-  const latoPersonale = (giorno: string, chi: string, quale: "advisor" | "setter"): Soldi | null => {
+  const latoPersonale = (
+    dest: Record<string, Record<string, SoldiDiPersona>>,
+    chiave: string,
+    chi: string,
+    quale: "advisor" | "setter"
+  ): Soldi | null => {
     const id = (chi ?? "").trim();
     if (!id) return null;
     // SEMPRE SULLA CELLA PRINCIPALE, mai dentro la scatola dell'evento: sono
     // due valori dello stesso menu, quindi un Boom "Contatto Personale" non
     // e' mai "da Evento" e viceversa.
-    const cella = giorni[giorno]?.[id];
+    const cella = dest[chiave]?.[id];
     if (!cella) return null;
     const voce = (cella.personale ??= {});
     voce[quale] ??= vuoti();
     return voce[quale]!;
   };
 
-  for (const b of incassi) {
-    const g = giornoRoma(b.properties.data_di_pagamento);
-    if (!g || g < da || g > a) continue;
-    const importo = Number(b.properties.importo) || 0;
+  /**
+   * UN GIRO SOLO PER INCASSI E RIMBORSI.
+   *
+   * La classificazione che viene dopo - scatola dell'evento, categoria di
+   * prodotto, categoria di campagna, contatto personale - deve valere uguale
+   * per i due. Con due cicli, il giorno che qualcuno cambia la regola
+   * dell'evento in uno solo, storni e venduto finirebbero in scatole diverse
+   * senza che niente lo dica, e il caricato si sgonfierebbe da una parte
+   * mentre lo storno sparisce dall'altra.
+   *
+   * Cambia solo la chiave - il giorno per un incasso, il mese per uno storno -
+   * e cosa si scrive in fondo.
+   */
+  const lavoro = [
+    ...incassi.map((b) => ({
+      b,
+      dest: giorni,
+      chiave: giornoRoma(b.properties.data_di_pagamento),
+      storno: false
+    })),
+    ...rimborsi.map((b) => ({
+      b,
+      dest: storni,
+      chiave: meseDi(giornoRoma(b.properties.data_rimborso)),
+      storno: true
+    }))
+  ];
+
+  for (const { b, dest, chiave, storno } of lavoro) {
+    if (!chiave) continue;
+    // LA FINESTRA VALE SOLO PER GLI INCASSI. I rimborsi la ricerca li ha gia'
+    // presi per mese, e ritagliarli sui giorni della finestra vorrebbe dire
+    // buttare via proprio quelli che devono valere per il mese intero.
+    if (!storno && (chiave < da || chiave > a)) continue;
+    // UNA DATA DI RIMBORSO SU UN BOOM CHE NON E' IN RECESSO e' una
+    // contraddizione: si lascia stare invece di toglierla dal caricato.
+    if (storno && (b.properties.boom_stage ?? "").trim() !== RIMBORSO) continue;
+    /**
+     * QUANTI SOLDI MUOVE QUESTA RIGA.
+     *
+     * Per un incasso e' l'importo. Per uno storno e' `importo_rimborsato`,
+     * cioe' quello che e' tornato indietro davvero: i rimborsi parziali
+     * esistono - 1.693 su un contratto intero, 500 su cinquemila - e togliere
+     * l'importo del contratto toglierebbe soldi che nessuno ha restituito.
+     */
+    const importo = storno
+      ? Number(b.properties.importo_rimborsato) || 0
+      : Number(b.properties.importo) || 0;
     const tipologia = (b.properties.tipologia_di_incasso ?? "").trim();
-    const stornato = (b.properties.boom_stage ?? "").trim() === RIMBORSO;
 
     // SENZA PROPRIETARIO L'INCASSO SI SALTA, come fa /api/hubspot-data: un
     // incasso che non si sa di chi sia non appartiene a nessuna riga.
@@ -373,7 +514,7 @@ export async function calcolaBoom(
       [proprietario, "advisor"],
       [setter, "setter"]
     ] as const) {
-      const dove = scatola(g, chi, daEvento);
+      const dove = scatola(dest, chiave, chi, daEvento);
       if (!dove) continue;
       // LO STESSO INCASSO IN TRE POSTI: il totale della persona, la sua
       // categoria di prodotto e la sua categoria di campagna. Non sono tre
@@ -385,12 +526,32 @@ export async function calcolaBoom(
         dove[quale],
         latoDi(dove, "perProdotto", catProdotto, quale),
         latoDi(dove, "perCampagna", catCampagna, quale),
-        personale && !daEvento ? latoPersonale(g, chi, quale) : null
+        personale && !daEvento ? latoPersonale(dest, chiave, chi, quale) : null
       ];
       for (const v of celle) {
       if (!v) continue;
+      if (storno) {
+        /**
+         * QUELLO CHE E' TORNATO INDIETRO, nel mese in cui e' uscito.
+         *
+         * Gli storni si scrivono solo qui dentro: accanto alla vendita, in
+         * `giorni`, non ce n'e' piu' traccia. Era li' fino al 18 dicembre
+         * 2026, e diceva un'altra cosa - "di quello che abbiamo venduto in
+         * questo periodo, tanto e' tornato indietro" - che e' una domanda
+         * onesta ma non quella a cui serve rispondere: il caricato di un mese
+         * deve dire quanti soldi quel mese ha tenuto.
+         *
+         * IL CONTEGGIO SEGUE LE CHIUSURE, gli euro no. `storni` conta quante
+         * VENDITE sono tornate indietro, e una rata non era una vendita in
+         * piu'; `vendutoStornato` invece prende tutto, rate comprese, perche'
+         * dal caricato esce denaro qualunque riga l'avesse portato.
+         */
+        if (CHIUSURE_TIPOLOGIE.has(tipologia)) v.storni += 1;
+        if (BOOM_TIPOLOGIE.has(tipologia)) v.vendutoStornato += importo;
+        continue;
+      }
       /**
-       * IL VENDUTO E' L'INCASSATO, MENO GLI STORNI. Deciso l'11 novembre 2026.
+       * IL VENDUTO E' L'INCASSATO. Deciso l'11 novembre 2026.
        *
        * Prima erano soltanto Acconto e Quota unica: rate e upgrade restavano
        * fuori. Due conseguenze, tutte e due sbagliate. La prima: un contratto
@@ -411,22 +572,23 @@ export async function calcolaBoom(
        */
       if (CHIUSURE_TIPOLOGIE.has(tipologia)) {
         v.chiusure += 1;
-        if (stornato) v.storni += 1;
       } else if (tipologia === "Rata") {
         v.rate += importo;
       }
       if (BOOM_TIPOLOGIE.has(tipologia)) {
         v.boom += importo;
         v.venduto += importo;
-        // Lo storno toglie quello che aveva aggiunto, qualunque tipologia sia:
-        // un rimborso su una rata e' denaro uscito come gli altri.
-        if (stornato) v.vendutoStornato += importo;
       }
       }
     }
   }
 
-  const usati = new Set(Object.values(giorni).flatMap((p) => Object.keys(p)));
+  // ANCHE CHI COMPARE SOLO PER UNO STORNO: una persona che in questo periodo
+  // non ha venduto niente ma si e' vista disdire una vendita vecchia ha
+  // comunque una riga, e senza il suo nome la riga non si leggerebbe.
+  const usati = new Set(
+    [...Object.values(giorni), ...Object.values(storni)].flatMap((p) => Object.keys(p))
+  );
   return {
     letto: new Date().toISOString(),
     finestra: { da, a },
@@ -436,7 +598,8 @@ export async function calcolaBoom(
     nomi: nomi.size
       ? Object.fromEntries([...usati].map((id) => [id, nomi.get(id) ?? `(proprietario ${id})`]))
       : {},
-    giorni
+    giorni,
+    storni
   };
 }
 
