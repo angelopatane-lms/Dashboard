@@ -115,13 +115,17 @@ export async function GET(req: NextRequest) {
         agganciate: esito.agganciati.length,
         daMarcare: daMarcare.length,
         euro: Math.round(daMarcare.reduce((s, a) => s + a.importoBoom, 0)),
-        // Quanto finirebbe in `importo_rimborsato`. Coincide con `euro` finche'
+        // Quanto finirebbe DAVVERO in `importo_rimborsato`: solo le righe a
+        // cui il foglio da' una data. Coincide con `euro` finche'
         // si rimborsa per intero: quando il foglio portera' rimborsi parziali
         // agganciabili, le due cifre si separeranno ed e' giusto vederle
         // entrambe prima di scrivere.
         daRimborsare: Math.round(
-          daMarcare.reduce((s, a) => s + a.rimborsi.reduce((x, r) => x + r.importo, 0), 0)
+          daMarcare
+            .filter((a) => a.riga.dataRimborso)
+            .reduce((s, a) => s + a.rimborsi.reduce((x, r) => x + r.importo, 0), 0)
         ),
+        // Righe che prendono solo la fase e aspettano la data per l'importo.
         senzaData: daMarcare.filter((a) => !a.riga.dataRimborso).length,
         senzaContatto: esito.senzaContatto,
         senzaBoom: esito.senzaBoom,

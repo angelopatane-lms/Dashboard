@@ -326,8 +326,15 @@ export async function agganciaRecessi(token: string, righe: RigaRecesso[]): Prom
       // SOLO SE SONO GIA' MARCATI TUTTI si considera fatto: basta un Boom
       // ancora da marcare perche' la riga debba essere scritta.
       faseAttuale: lista.every((b) => b.fase === RECESSED) ? RECESSED : "",
+      // FINITA QUANDO NON MANCA PIU' NIENTE DI QUELLO CHE SI PUO' SCRIVERE
+      // ADESSO: la fase sempre, importo e data solo se il foglio porta la
+      // data. Una riga senza data e' finita con la sola fase - non resta
+      // appesa a ritentare ogni notte - e tornera' da sola quando la data
+      // arriva, perche' la memoria confronta `data_foglio`.
       completo: lista.every(
-        (b) => b.fase === RECESSED && b.rimborso !== "" && (!riga.dataRimborso || b.dataRimborso !== "")
+        (b) =>
+          b.fase === RECESSED &&
+          (!riga.dataRimborso || (b.rimborso !== "" && b.dataRimborso !== ""))
       ),
       come: comeNome + come
     });
@@ -407,12 +414,22 @@ export async function marcaRecessed(
         inputs: rimborsi.slice(i, i + 100).map((r) => ({
           id: r.id,
           properties: {
+            // LA FASE SEMPRE: basta che la riga compaia sul foglio di Mary
+            // perche' quel Boom sia un recesso, e la colonna Storni delle
+            // pagine squadre conta proprio questo, senza guardare la cifra.
             boom_stage: RECESSED,
-            importo_rimborsato: r.importo,
-            // LA DATA SOLO SE IL FOGLIO CE L'HA. Scriverla a vuoto non
-            // significherebbe "non so quando", significherebbe cancellare
-            // quella che magari c'era gia'.
-            ...(r.data ? { data_rimborso: r.data } : {})
+            // IMPORTO E DATA VIAGGIANO INSIEME, mai uno senza l'altra.
+            // Scelta di Angelo del 18/12/2026: una cifra senza la sua data
+            // entra nei totali ma non sa in che mese pesare, e un recesso che
+            // alleggerisce "non si sa quando" sporca ogni mese che tocca.
+            // Finche' la data manca si scrive solo la fase, e l'importo
+            // entrera' la notte in cui Mary scrive la data.
+            //
+            // Non vale all'indietro: i 40 Boom scritti prima di questa regola
+            // tengono il loro importo (172.802 euro), perche' sono rimborsi
+            // veri e vecchi - il piu' recente e' di marzo 2026 - per cui la
+            // data non arrivera' mai, e toglierli vorrebbe dire perderli.
+            ...(r.data ? { importo_rimborsato: r.importo, data_rimborso: r.data } : {})
           }
         }))
       })
