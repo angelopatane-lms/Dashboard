@@ -23,6 +23,25 @@
  * dialer, non una telefonata. NON E' COSI': quelle righe hanno
  * `hs_call_disposition` compilato, e spesso l'esito e' "Connesso".
  *
+ * IL DIALER NON ESISTE. Nessuna chiamata del CRM viene da un centralino:
+ * `hs_call_app_id` e' vuoto su tutte, e le registra a mano la persona stessa -
+ * su 2.500 QUEUED di novembre il creatore della riga e' il proprietario del
+ * lead nel 100% dei casi, sulle COMPLETED nel 97%. `hs_call_source` dice
+ * INTEGRATIONS_PLATFORM su tutte e due, ma e' solo l'etichetta che HubSpot da'
+ * a quello che le sue stesse app scrivono via API: l'origine vera sta in
+ * `hs_object_source`, che e' MOBILE_IOS, MOBILE_ANDROID o CRM_UI.
+ *
+ * LO STATO E' UNA FIRMA DELL'APP, NON DELLA TELEFONATA: le QUEUED vengono
+ * tutte dall'iPhone, mentre Android e il browser danno sempre COMPLETED (e
+ * l'iPhone da' anche quelle, a seconda di come si registra). Si divide per
+ * persona: in novembre e dicembre 2026 una setter aveva 1.001 righe in coda e
+ * 34 concluse, un'altra 547 e zero; all'opposto un advisor ne aveva 1 e 491.
+ *
+ * L'ORA DICHIARATA SI PUO' CREDERE: il 90% delle righe, in tutti e due gli
+ * stati, viene scritto entro un minuto dall'ora che dichiara. Nessuno
+ * registra a fine giornata, quindi il momento della riga e' il momento della
+ * telefonata.
+ *
  * Il danno era tutto sulla coda delle attese. Un lead assegnato il 22
  * novembre 2026 alle 20:13 aveva due sole chiamate: una QUEUED il mattino
  * dopo, esito Connesso, e una COMPLETED il 15 dicembre, esito Nessuna
