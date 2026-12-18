@@ -295,11 +295,23 @@ export async function calcolaBoom(
     token,
     BOOM,
     [
-      { propertyName: "data_rimborso", operator: "GTE", value: String(estremiMesi.da) },
+      /**
+       * NESSUN LIMITE INDIETRO, e non e' una svista.
+       *
+       * Per il caricato basterebbero i mesi della finestra. Ma il guadagno
+       * deve sapere quanto di un mese vecchio era GIA' tornato indietro
+       * prima di questo rimborso: senza, due rimborsi parziali contro lo
+       * stesso agosto, arrivati in mesi diversi, farebbero scendere due
+       * volte dallo stesso gradino di fascia. Sono poco piu' di cento righe
+       * in tutto - i Boom rimborsati con data esistono da novembre 2024 - e
+       * costano una pagina di ricerca.
+       */
       { propertyName: "data_rimborso", operator: "LT", value: String(estremiMesi.a) }
     ],
     [
       "data_rimborso",
+      // IL MESE DELLA VENDITA, che e' meta' della chiave: vedi `storni`.
+      "data_di_pagamento",
       "importo_rimborsato",
       "importo",
       "tipologia_di_incasso",
@@ -332,7 +344,25 @@ export async function calcolaBoom(
   const sueCategorie = new Set(CATEGORIE_PRODOTTO.map((c) => c.etichetta));
 
   const giorni: Record<string, Record<string, SoldiDiPersona>> = {};
-  /** Gli storni, per mese del rimborso. Stessa forma, altra chiave. */
+  /**
+   * GLI STORNI, CON DUE MESI NELLA CHIAVE: "rimborso|vendita".
+   *
+   * Stessa forma di `giorni` - le stesse scatole, le stesse categorie, lo
+   * stesso ripiano dei contatti personali - ma la chiave porta tutti e due i
+   * mesi, perche' le due domande che si fanno a uno storno hanno risposte
+   * diverse.
+   *
+   * IL CARICATO guarda il mese del RIMBORSO: i soldi sono usciti allora.
+   * IL GUADAGNO guarda il mese della VENDITA. Regola di Angelo, 18 dicembre
+   * 2026: se il rimborso cade nello stesso mese della vendita, quel mese si
+   * rifa' netto, fascia compresa. Se arriva dopo, il mese corrente non si
+   * tocca - la sua fascia resta quella delle sue vendite - e si rifa' invece
+   * il conto del mese di provenienza, riprendendosi anche la percentuale in
+   * piu' se quella vendita faceva scattare lo scaglione successivo.
+   *
+   * Due blocchi separati sarebbero stati due classificazioni da tenere
+   * d'accordo; una chiave composta e' una somma sola, letta in due modi.
+   */
   const storni: Record<string, Record<string, SoldiDiPersona>> = {};
 
   /**
@@ -425,12 +455,14 @@ export async function calcolaBoom(
       chiave: giornoRoma(b.properties.data_di_pagamento),
       storno: false
     })),
-    ...rimborsi.map((b) => ({
-      b,
-      dest: storni,
-      chiave: meseDi(giornoRoma(b.properties.data_rimborso)),
-      storno: true
-    }))
+    ...rimborsi.map((b) => {
+      const rimborso = meseDi(giornoRoma(b.properties.data_rimborso));
+      // SENZA DATA DI PAGAMENTO si tratta come vendita dello stesso mese: e'
+      // il caso che non chiede nessuna ripresa su mesi passati, quindi e'
+      // l'ipotesi che non inventa soldi da togliere a nessuno.
+      const vendita = meseDi(giornoRoma(b.properties.data_di_pagamento)) || rimborso;
+      return { b, dest: storni, chiave: rimborso && `${rimborso}|${vendita}`, storno: true };
+    })
   ];
 
   for (const { b, dest, chiave, storno } of lavoro) {
@@ -586,9 +618,18 @@ export async function calcolaBoom(
   // ANCHE CHI COMPARE SOLO PER UNO STORNO: una persona che in questo periodo
   // non ha venduto niente ma si e' vista disdire una vendita vecchia ha
   // comunque una riga, e senza il suo nome la riga non si leggerebbe.
-  const usati = new Set(
-    [...Object.values(giorni), ...Object.values(storni)].flatMap((p) => Object.keys(p))
-  );
+  // Gli storni vecchi stanno nel blocco per far tornare i conti del guadagno,
+  // ma una riga nella finestra non ce l'hanno: il loro nome non serve.
+  const dentroLaFinestra = (chiave: string) => {
+    const mese = chiave.split("|")[0];
+    return mese >= mesi.da && mese <= mesi.a;
+  };
+  const usati = new Set([
+    ...Object.values(giorni).flatMap((p) => Object.keys(p)),
+    ...Object.entries(storni)
+      .filter(([k]) => dentroLaFinestra(k))
+      .flatMap(([, p]) => Object.keys(p))
+  ]);
   return {
     letto: new Date().toISOString(),
     finestra: { da, a },
