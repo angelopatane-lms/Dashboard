@@ -10,14 +10,36 @@
  *
  * I DUE ISTANTI SONO QUESTI:
  *   - l'assegnazione: `hubspot_owner_assigneddate`, che HubSpot scrive da se'
- *   - la prima chiamata: la piu' vecchia chiamata COMPLETED registrata sul
- *     contatto dopo l'assegnazione E FATTA DA CHI E' ASSEGNATO. Le chiamate
+ *   - la prima chiamata: la piu' vecchia chiamata registrata sul contatto
+ *     dopo l'assegnazione E FATTA DA CHI E' ASSEGNATO, qualunque sia il suo
+ *     stato purche' porti un esito (vedi sotto). Le chiamate
  *     di un collega non misurano la sua attesa: i lead girano, e chi li
  *     riceve non eredita le telefonate di chi li aveva prima.
  *
- * SOLO LE CHIAMATE COMPLETED. Nel CRM restano anche righe QUEUED, senza
- * durata: sono il momento in cui il numero e' entrato in coda, non una
- * telefonata. Contarle vorrebbe dire misurare la velocita' della coda.
+ * VALE OGNI RIGA CHE PORTA UN ESITO, non solo quelle COMPLETED.
+ *
+ * Fino al 18 dicembre 2026 contavano solo le COMPLETED, perche' le righe
+ * QUEUED sembravano il momento in cui il numero entra in coda - una tappa del
+ * dialer, non una telefonata. NON E' COSI': quelle righe hanno
+ * `hs_call_disposition` compilato, e spesso l'esito e' "Connesso".
+ *
+ * Il danno era tutto sulla coda delle attese. Un lead assegnato il 22
+ * novembre 2026 alle 20:13 aveva due sole chiamate: una QUEUED il mattino
+ * dopo, esito Connesso, e una COMPLETED il 15 dicembre, esito Nessuna
+ * risposta. Buttando la prima, il riquadro dichiarava DICIANNOVE GIORNATE
+ * LAVORATIVE di attesa su un lead servito in un'ora e mezza - e quel caso da
+ * solo faceva piu' della meta' della media di serie A di dicembre.
+ *
+ * Misurato sul 1-18 dicembre 2026: la serie A scende da 4h47 a 2h09 di media
+ * e la serie B da quattordici ore a 5h32, mentre LE MEDIANE NON SI MUOVONO
+ * (19 e 30 minuti). E' la prova che il lavoro normale era sempre stato
+ * raccontato bene e che a sbagliare era solo la coda. Restano lunghe le
+ * attese vere, quelle senza nessuna riga in mezzo.
+ *
+ * UN TENTATIVO SENZA RISPOSTA E' COMUNQUE UNA CHIAMATA FATTA: il riquadro
+ * misura quanto si aspetta prima di alzare la cornetta, non se l'altro ha
+ * risposto. Restano fuori solo le righe senza stato utile E senza esito, che
+ * non dicono che qualcuno abbia chiamato. Scelta di Angelo, 18 dicembre 2026.
  *
  * E QUINDI SI MISURA ANCHE CHI REGISTRA. La chiamata si registra a mano, e il
  * 28 novembre 2026 ce l'aveva solo un terzo dei lead di serie A di REM e un
@@ -347,21 +369,24 @@ export async function latenzaPerSerie(
   });
 
   // 3. QUANDO SONO STATE, E SE SONO STATE DAVVERO.
-  const quando = new Map<string, { t: number; completata: boolean; chi: string | null }>();
+  const quando = new Map<string, { t: number; vale: boolean; chi: string | null }>();
   const elencoChiamate = [...tutte];
   await aGruppi(aFette(elencoChiamate, 100), async (fetta) => {
     const d = await aHubSpot<{
       results?: { id: string; properties: Record<string, string | null> }[];
     }>(token, "/crm/v3/objects/calls/batch/read", {
       inputs: fetta.map((id) => ({ id })),
-      properties: ["hs_timestamp", "hs_call_status", "hubspot_owner_id"]
+      properties: ["hs_timestamp", "hs_call_status", "hubspot_owner_id",
+        "hs_call_disposition"]
     });
     for (const c of d.results ?? []) {
       const q = c.properties?.hs_timestamp;
       if (!q) continue;
       quando.set(String(c.id), {
         t: new Date(q).getTime(),
-        completata: c.properties?.hs_call_status === "COMPLETED",
+        // Vedi il commento in testa: conta anche una QUEUED con un esito.
+        vale: c.properties?.hs_call_status === "COMPLETED"
+          || Boolean(c.properties?.hs_call_disposition),
         chi: c.properties?.hubspot_owner_id ? String(c.properties.hubspot_owner_id) : null
       });
     }
@@ -390,7 +415,7 @@ export async function latenzaPerSerie(
     let prima: number | null = null;
     for (const id of chiamateDi.get(c.id) ?? []) {
       const ch = quando.get(id);
-      if (!ch || !ch.completata || ch.t < ass) continue;
+      if (!ch || !ch.vale || ch.t < ass) continue;
       // E DEVE AVERLA FATTA LUI. Un lead che cambia mano porta con se' le
       // chiamate di chi l'aveva prima: senza questo controllo l'attesa del
       // proprietario nuovo si misurava sulla telefonata di un collega. Il 28
