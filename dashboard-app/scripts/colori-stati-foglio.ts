@@ -3,17 +3,19 @@
  *
  * Due parole, due colori, decisione di Angelo del 19 dicembre 2026:
  *   "Recesso"   rosso        - il cliente ha restituito i soldi
- *   "Annullato" verde scuro  - il contratto e' stato RIFATTO, ne esiste uno nuovo
+ *   "Annullato" verde spento - il contratto e' stato RIFATTO, ne esiste uno nuovo
  *
  * All'inizio li avevamo messi insieme in un OR con lo stesso rosso, perche'
  * finiscono tutt'e due fuori dai conti. Distinguerli a colpo d'occhio e' meglio:
  * gli "Annullato" nel foglio sono 539 nella scheda Contratti e 68 in ICMD 14,
  * e un receduto rosso in mezzo a seicento arancioni si trova subito.
  *
- * Il verde scuro sta nella stessa colonna del verde chiaro del "Completato",
- * tre gradini piu' giu': #38761D contro #93C47D. Stessa famiglia perche' un
- * contratto rifatto non e' una disgrazia - il suo sostituto e' li' accanto,
- * vivo - ma abbastanza scuro da non confondersi con un contratto buono.
+ * Il verde dell'"Annullato" e' SPENTO, ed e' spento apposta: stessa tinta del
+ * verde del "Completato" - 101 gradi, lo stesso identico verde - ma con la
+ * saturazione tagliata da 38% a 9% e piu' scuro, 48% contro 63%. Non e' un
+ * colore diverso, e' lo stesso colore senza vita: #76856F contro #93C47D.
+ * Un contratto rifatto non e' una disgrazia, il suo sostituto e' li' accanto e
+ * vivo, ma quella riga non conta piu' e si deve vedere.
  *
  * Si puo' rilanciare quante volte si vuole: guarda com'e' messo e cambia solo
  * quello che serve.
@@ -23,7 +25,7 @@ import crypto from "crypto";
 
 const FOGLIO = "1ufQBMqxMYrTamPLBsfss4KKM4HuKYiIrIw0pktdHzS0";
 const ROSSO = { red: 0.8784314, green: 0.4, blue: 0.4 };          // #E06666
-const VERDE_SCURO = { red: 0.21960784, green: 0.4627451, blue: 0.11372549 }; // #38761D
+const VERDE_SPENTO = { red: 0.4627451, green: 0.52156866, blue: 0.43529412 }; // #76856F
 
 const b64 = (v: string | Buffer) =>
   Buffer.from(v as any).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -79,7 +81,7 @@ const b64 = (v: string | Buffer) =>
       richieste.push({ deleteConditionalFormatRule: { sheetId: scheda.properties.sheetId, index: i } });
     }
     const dove = Math.min(...nostre.map((n) => n.i));
-    for (const [formula, colore] of [['=$C2:$C="Recesso"', ROSSO], ['=$C2:$C="Annullato"', VERDE_SCURO]] as [string, any][]) {
+    for (const [formula, colore] of [['=$C2:$C="Recesso"', ROSSO], ['=$C2:$C="Annullato"', VERDE_SPENTO]] as [string, any][]) {
       richieste.push({ addConditionalFormatRule: {
         index: dove,
         rule: {
@@ -103,7 +105,7 @@ const b64 = (v: string | Buffer) =>
   const nome = (col: any) => {
     const vicino = (a: number, b: number) => Math.abs(a - b) < 0.02;
     if (vicino(col.red ?? 0, ROSSO.red) && vicino(col.green ?? 0, ROSSO.green) && vicino(col.blue ?? 0, ROSSO.blue)) return "rosso";
-    if (vicino(col.red ?? 0, VERDE_SCURO.red) && vicino(col.green ?? 0, VERDE_SCURO.green) && vicino(col.blue ?? 0, VERDE_SCURO.blue)) return "VERDE_SCURO";
+    if (vicino(col.red ?? 0, VERDE_SPENTO.red) && vicino(col.green ?? 0, VERDE_SPENTO.green) && vicino(col.blue ?? 0, VERDE_SPENTO.blue)) return "VERDE_SPENTO";
     return `r${col.red ?? 0} g${col.green ?? 0} b${col.blue ?? 0}`;
   };
   console.log("\ncom'e' adesso:");
