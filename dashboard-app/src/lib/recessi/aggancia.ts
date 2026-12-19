@@ -26,7 +26,25 @@ import { righeRecessi, type RigaRecesso } from "@/lib/recessi/foglioMary";
 
 const API = "https://api.hubapi.com";
 const BOOM = "2-130365112";
+/**
+ * L'oggetto su misura "Contratto", dove vive la proprieta' "Stato Contratto".
+ *
+ * Esiste dal 31 gennaio 2026 e porta `id_trattativa`, che e' il ponte con la
+ * trattativa. Attenzione a cosa aspettarsi: i recessi piu' vecchi dell'oggetto
+ * non hanno nessun record da annullare - al 19 dicembre 2026 sono 40 su 136 -
+ * e non c'e' niente da fare, se non saperlo.
+ */
+const CONTRATTO = "2-197925802";
 export const RECESSED = "recessed";
+/**
+ * La parola che gia' funziona da interruttore.
+ *
+ * Non la inventiamo noi: la ricerca contratti e l'elenco iscritti dei partner
+ * filtrano tutt'e due con "Stato Contratto diverso da Annullato", quindi
+ * scriverla toglie quel contratto da quelle due viste. Per un receduto e'
+ * l'effetto giusto, ma e' un effetto, non una nota a margine.
+ */
+const ANNULLATO = "Annullato";
 
 export type Agganciato = {
   riga: RigaRecesso;
@@ -71,6 +89,33 @@ export type Agganciato = {
    * riprovarla finche' Mary non la scrive.
    */
   completo: boolean;
+  /**
+   * LA TRATTATIVA DA CUI VENGONO QUESTI BOOM, e cosa le spetta.
+   *
+   * Serve a due cose che il Boom da solo non sa fare: annullare il contratto
+   * su HubSpot - la proprieta' "Stato Contratto" dell'oggetto Contratto, che
+   * nasce "Completato" e non viene piu' toccata da nessuno - e dire alla
+   * trattativa quanto le e' stato reso, perche' la colonna Importo delle
+   * viste e dei riepiloghi pipeline somma `amount` e dei recessi non sa
+   * niente.
+   *
+   * Nulla se i Boom non si ricollegano a nessuna trattativa letta: succede
+   * quando il Boom non ha `id_trattativa`, ed e' il caso dei 3 su 159 del
+   * 19 dicembre 2026.
+   */
+  trattativa: {
+    id: string;
+    /**
+     * TUTTI i suoi Boom risultano resi: il contratto e' disfatto per intero.
+     *
+     * Falso per i rimborsi parziali - 10 su 146 al 19 dicembre 2026, come la
+     * trattativa 403607512262 che ha reso 4.598 di 5.794 su tre Boom - e
+     * quelli il contratto NON lo devono annullare: e' ridotto, non annullato.
+     */
+    tutta: boolean;
+    /** Quanto le risulta reso in tutto, Boom gia' marcati le volte scorse compresi. */
+    rimborsato: number;
+  } | null;
   /** Per quale strada si e' agganciato: si legge nella risposta di `?prova=si`. */
   come: string;
 };
@@ -316,7 +361,14 @@ export async function agganciaRecessi(token: string, righe: RigaRecesso[]): Prom
     }
 
     const vicino = (x: number) => Math.abs(x - riga.importo) <= 1;
-    const voce = (lista: BoomLetto[], come: string): Agganciato => ({
+    const voce = (lista: BoomLetto[], come: string): Agganciato => {
+      // DA QUALE TRATTATIVA VENGONO. Si risale dal primo Boom invece di
+      // passarla come argomento: cosi' vale per tutte e tre le strade
+      // dell'aggancio, anche la prima, che parte da un Boom solo e non sa in
+      // che gruppo stia.
+      const t = trattative.find((x) => x.boom.some((b) => b.id === lista[0].id));
+      const nuovi = new Set(lista.map((b) => b.id));
+      return {
       riga,
       boomId: lista[0].id,
       boomIds: lista.map((b) => b.id),
@@ -336,8 +388,32 @@ export async function agganciaRecessi(token: string, righe: RigaRecesso[]): Prom
           b.fase === RECESSED &&
           (!riga.dataRimborso || (b.rimborso !== "" && b.dataRimborso !== ""))
       ),
+      trattativa: t
+        ? {
+            id: t.id,
+            // ANNULLATA SOLO SE NON LE RESTA NIENTE DI BUONO. I Boom gia'
+            // marcati le volte scorse contano come resi: senza di loro una
+            // trattativa resa in due notti diverse non risulterebbe mai
+            // intera.
+            tutta: t.boom.every((b) => nuovi.has(b.id) || b.fase === RECESSED),
+            // QUANTO LE E' STATO RESO IN TUTTO: quelli di stanotte portano il
+            // proprio importo, quelli gia' marcati la cifra che hanno su
+            // HubSpot - e se gli manca, come ai 40 vecchi senza data, il loro
+            // importo, perche' sono resi per intero.
+            rimborsato: t.boom.reduce(
+              (somma, b) =>
+                nuovi.has(b.id)
+                  ? somma + b.importo
+                  : b.fase === RECESSED
+                    ? somma + (Number(b.rimborso) || b.importo)
+                    : somma,
+              0
+            )
+          }
+        : null,
       come: comeNome + come
-    });
+      };
+    };
 
     // 1. un Boom con esattamente quell'importo.
     const perBoom = trattative
@@ -437,6 +513,98 @@ export async function marcaRecessed(
     scritti += (d?.results ?? []).length;
   }
   return scritti;
+}
+
+/**
+ * ANNULLA IL CONTRATTO E DICE ALLA TRATTATIVA QUANTO LE E' STATO RESO.
+ *
+ * PERCHE' NON BASTA IL BOOM. Il Boom sa tutto del recesso - fase, cifra, data
+ * - ma nessuna vista di HubSpot lo guarda: la colonna Importo delle trattative
+ * e i riepiloghi delle pipeline sommano `amount`, e continuano a contare per
+ * intero una vendita restituita. I report del fatturato netto poggiano sui
+ * Boom e sono gia' a posto; tutto il resto no.
+ *
+ * DUE SCRITTURE DIVERSE, e vanno distinte. Sulla TRATTATIVA si scrive sempre
+ * quanto e' stato reso, anche per un rimborso parziale: li' il numero e' il
+ * punto, e "Importo Netto" lo sottrae da solo. Sul CONTRATTO si scrive
+ * "Annullato" SOLO se la trattativa non ha piu' niente di buono, perche' quella
+ * parola non e' un'etichetta: la ricerca contratti e l'elenco iscritti dei
+ * partner scartano gli annullati, e un contratto con una rata resa e le altre
+ * no sparirebbe da tutt'e due pur essendo vivo.
+ *
+ * IMPORTO E DATA VIAGGIANO INSIEME anche qui, come sui Boom: una cifra senza
+ * la sua data entra nei totali senza sapere in che mese pesare.
+ *
+ * NON TOCCA LA FASE della trattativa. Resta "Vinta" per scelta di Angelo del
+ * 19 dicembre 2026: le consulenze degli advisor telefonici si contano sulla
+ * fase attuale, e spostare la trattativa farebbe sparire una consulenza vera
+ * dal mese in cui e' stata fatta.
+ */
+export async function annullaContratti(
+  token: string,
+  voci: { id: string; tutta: boolean; rimborsato: number; data: string }[]
+): Promise<{ trattative: number; contratti: number; senzaContratto: number }> {
+  // UNA SOLA VOCE PER TRATTATIVA: due righe del foglio possono cadere sulla
+  // stessa vendita, e due scritture sulla stessa casella nello stesso batch
+  // sono un invito a scrivere due cifre diverse. Si tiene la piu' grande, che
+  // e' quella che ha contato piu' Boom, e la data piu' recente.
+  const per = new Map<string, { tutta: boolean; rimborsato: number; data: string }>();
+  for (const v of voci) {
+    if (!v.id) continue;
+    const prima = per.get(v.id);
+    per.set(v.id, {
+      tutta: v.tutta || !!prima?.tutta,
+      rimborsato: Math.max(v.rimborsato, prima?.rimborsato ?? 0),
+      data: [v.data, prima?.data ?? ""].filter(Boolean).sort().pop() ?? ""
+    });
+  }
+  if (!per.size) return { trattative: 0, contratti: 0, senzaContratto: 0 };
+
+  // 1. La cifra sulla trattativa, dove c'e' la data.
+  const conData = [...per].filter(([, v]) => v.data && v.rimborsato > 0);
+  let trattative = 0;
+  for (let i = 0; i < conData.length; i += 100) {
+    const d = await hubspot(token, `${API}/crm/v3/objects/deals/batch/update`, {
+      method: "POST",
+      body: JSON.stringify({
+        inputs: conData.slice(i, i + 100).map(([id, v]) => ({
+          id,
+          properties: { importo_rimborsato: v.rimborsato, data_rimborso: v.data }
+        }))
+      })
+    });
+    trattative += (d?.results ?? []).length;
+  }
+
+  // 2. "Annullato" sul contratto, solo per le trattative rese per intero.
+  const intere = [...per].filter(([, v]) => v.tutta).map(([id]) => id);
+  let contratti = 0;
+  let trovati = 0;
+  for (let i = 0; i < intere.length; i += 100) {
+    const fetta = intere.slice(i, i + 100);
+    const d = await hubspot(token, `${API}/crm/v3/objects/${CONTRATTO}/search`, {
+      method: "POST",
+      body: JSON.stringify({
+        filterGroups: [{ filters: [{ propertyName: "id_trattativa", operator: "IN", values: fetta }] }],
+        properties: ["id_trattativa", "stato_contratto"],
+        limit: 100
+      })
+    });
+    // Solo quelli che non lo sono gia': riscrivere la stessa parola conta
+    // come modifica su HubSpot e sporca la cronologia della proprieta'.
+    const daFare = (d?.results ?? []).filter((c: any) => c.properties?.stato_contratto !== ANNULLATO);
+    trovati += (d?.results ?? []).length;
+    if (!daFare.length) continue;
+    const u = await hubspot(token, `${API}/crm/v3/objects/${CONTRATTO}/batch/update`, {
+      method: "POST",
+      body: JSON.stringify({
+        inputs: daFare.map((c: any) => ({ id: c.id, properties: { stato_contratto: ANNULLATO } }))
+      })
+    });
+    contratti += (u?.results ?? []).length;
+  }
+
+  return { trattative, contratti, senzaContratto: intere.length - trovati };
 }
 
 export { righeRecessi };

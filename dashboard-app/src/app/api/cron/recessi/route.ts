@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/lib/db";
 import { chiaveNome } from "@/lib/nomi";
-import { agganciaRecessi, marcaRecessed, righeRecessi } from "@/lib/recessi/aggancia";
+import { agganciaRecessi, annullaContratti, marcaRecessed, righeRecessi } from "@/lib/recessi/aggancia";
 
 /**
  * I RECESSI DEL FOGLIO DI MARY, PORTATI SU HUBSPOT OGNI NOTTE.
@@ -127,6 +127,17 @@ export async function GET(req: NextRequest) {
         ),
         // Righe che prendono solo la fase e aspettano la data per l'importo.
         senzaData: daMarcare.filter((a) => !a.riga.dataRimborso).length,
+        // Quante trattative verrebbero toccate, e quanti contratti annullati:
+        // i parziali restano fuori dal secondo numero apposta.
+        trattativeDaScrivere: new Set(
+          esito.agganciati.filter((a) => a.trattativa && a.riga.dataRimborso).map((a) => a.trattativa!.id)
+        ).size,
+        contrattiDaAnnullare: new Set(
+          esito.agganciati.filter((a) => a.trattativa?.tutta).map((a) => a.trattativa!.id)
+        ).size,
+        parzialiLasciatiStare: new Set(
+          esito.agganciati.filter((a) => a.trattativa && !a.trattativa.tutta).map((a) => a.trattativa!.id)
+        ).size,
         senzaContatto: esito.senzaContatto,
         senzaBoom: esito.senzaBoom,
         ambigui: esito.ambigui,
@@ -146,6 +157,29 @@ export async function GET(req: NextRequest) {
     const scritti = idDaMarcare.length
       ? await marcaRecessed(token, [...perId].map(([id, v]) => ({ id, importo: v.importo, data: v.data })))
       : 0;
+
+    /**
+     * POI IL CONTRATTO E LA TRATTATIVA.
+     *
+     * Si parte da TUTTI gli agganci guardati stanotte, non solo da quelli a
+     * cui mancava qualcosa sui Boom: la memoria del cron dice se i Boom sono a
+     * posto, non se il contratto lo e'. Una riga gia' completa sui Boom puo'
+     * avere il contratto ancora "Completato", ed e' esattamente il caso di
+     * tutte quelle marcate prima del 19 dicembre 2026.
+     *
+     * Costa una ricerca ogni cento trattative, quindi la rete larga non pesa.
+     */
+    const fuoriDaiBoom = await annullaContratti(
+      token,
+      esito.agganciati
+        .filter((a) => a.trattativa)
+        .map((a) => ({
+          id: a.trattativa!.id,
+          tutta: a.trattativa!.tutta,
+          rimborsato: a.trattativa!.rimborsato,
+          data: a.riga.dataRimborso
+        }))
+    );
 
     // La memoria si scrive DOPO: se la scrittura su HubSpot fallisce, la
     // riga resta nuova e la notte dopo si riprova.
@@ -192,6 +226,12 @@ export async function GET(req: NextRequest) {
       agganciate: esito.agganciati.length,
       marcate: scritti,
       boomToccati: idDaMarcare.length,
+      trattativeScritte: fuoriDaiBoom.trattative,
+      contrattiAnnullati: fuoriDaiBoom.contratti,
+      // Trattative rese per intero che su HubSpot non hanno nessun record
+      // Contratto: sono i recessi piu' vecchi dell'oggetto, e non c'e' niente
+      // da annullare.
+      senzaContratto: fuoriDaiBoom.senzaContratto,
       euro: Math.round(daMarcare.reduce((s, a) => s + a.importoBoom, 0)),
       senzaContatto: esito.senzaContatto,
       senzaBoom: esito.senzaBoom,
