@@ -3,19 +3,23 @@
  *
  * Due parole, due colori, decisione di Angelo del 19 dicembre 2026:
  *   "Recesso"   rosso        - il cliente ha restituito i soldi
- *   "Annullato" verde spento - il contratto e' stato RIFATTO, ne esiste uno nuovo
+ *   "Annullato" verde smorzato - il contratto e' stato RIFATTO, ne esiste uno nuovo
  *
  * All'inizio li avevamo messi insieme in un OR con lo stesso rosso, perche'
  * finiscono tutt'e due fuori dai conti. Distinguerli a colpo d'occhio e' meglio:
  * gli "Annullato" nel foglio sono 539 nella scheda Contratti e 68 in ICMD 14,
  * e un receduto rosso in mezzo a seicento arancioni si trova subito.
  *
- * Il verde dell'"Annullato" e' SPENTO, ed e' spento apposta: stessa tinta del
- * verde del "Completato" - 101 gradi, lo stesso identico verde - ma con la
- * saturazione tagliata da 38% a 9% e piu' scuro, 48% contro 63%. Non e' un
- * colore diverso, e' lo stesso colore senza vita: #76856F contro #93C47D.
- * Un contratto rifatto non e' una disgrazia, il suo sostituto e' li' accanto e
- * vivo, ma quella riga non conta piu' e si deve vedere.
+ * Il verde dell'"Annullato" e' SMORZATO, ed e' smorzato apposta: stessa tinta
+ * del verde del "Completato" - 101 gradi, lo stesso identico verde - ma con la
+ * saturazione scesa da 38% a 22% e piu' scuro, 52% contro 63%. Non e' un colore
+ * diverso, e' lo stesso colore con meno vita: #7BA06A contro #93C47D.
+ *
+ * La saturazione e' il punto delicato. Al 9% diventava grigio e si confondeva
+ * con "Bozza" #D9D9D9 e "Aperto" #666666, che nel foglio ci sono gia': deve
+ * restare verde abbastanza da leggersi come verde, e basta smorzarlo per dire
+ * che quella riga non conta piu'. Un contratto rifatto non e' una disgrazia, il
+ * suo sostituto e' li' accanto e vivo.
  *
  * Si puo' rilanciare quante volte si vuole: guarda com'e' messo e cambia solo
  * quello che serve.
@@ -25,7 +29,7 @@ import crypto from "crypto";
 
 const FOGLIO = "1ufQBMqxMYrTamPLBsfss4KKM4HuKYiIrIw0pktdHzS0";
 const ROSSO = { red: 0.8784314, green: 0.4, blue: 0.4 };          // #E06666
-const VERDE_SPENTO = { red: 0.4627451, green: 0.52156866, blue: 0.43529412 }; // #76856F
+const VERDE_SPENTO = { red: 0.48235294, green: 0.627451, blue: 0.41568628 }; // #7BA06A
 
 const b64 = (v: string | Buffer) =>
   Buffer.from(v as any).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");

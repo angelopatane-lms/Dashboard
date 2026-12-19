@@ -14,7 +14,7 @@ import crypto from "crypto";
  * contratti quando un contratto viene RIFATTO. Con una parola sola, un
  * contratto sostituito e uno restituito sarebbero indistinguibili proprio
  * nella colonna che serve a filtrarli. E dal 19 dicembre 2026 hanno anche due
- * colori: "Recesso" rosso e "Annullato" un verde spento, perche' gli Annullato
+ * colori: "Recesso" rosso e "Annullato" un verde smorzato, perche' gli Annullato
  * nel foglio sono 539 piu' 68 e un receduto in mezzo a quelli si deve trovare.
  *
  * L'AGGANCIO E' L'ID DEL RECORD CONTRATTO. Il foglio non ha una colonna con
