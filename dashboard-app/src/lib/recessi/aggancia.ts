@@ -565,7 +565,17 @@ export async function marcaRecessed(
 export async function annullaContratti(
   token: string,
   voci: { id: string; tutta: boolean; rimborsato: number; data: string }[]
-): Promise<{ trattative: number; contratti: number; senzaContratto: number }> {
+): Promise<{
+  trattative: number;
+  contratti: number;
+  senzaContratto: number;
+  /**
+   * Gli id dei record Contratto delle trattative rese per intero, anche quelli
+   * che su HubSpot erano gia' a posto: servono al foglio, che puo' essere
+   * indietro rispetto a HubSpot.
+   */
+  idContratti: string[];
+}> {
   // UNA SOLA VOCE PER TRATTATIVA: due righe del foglio possono cadere sulla
   // stessa vendita, e due scritture sulla stessa casella nello stesso batch
   // sono un invito a scrivere due cifre diverse. Si tiene la piu' grande, che
@@ -580,7 +590,7 @@ export async function annullaContratti(
       data: [v.data, prima?.data ?? ""].filter(Boolean).sort().pop() ?? ""
     });
   }
-  if (!per.size) return { trattative: 0, contratti: 0, senzaContratto: 0 };
+  if (!per.size) return { trattative: 0, contratti: 0, senzaContratto: 0, idContratti: [] };
 
   // 1. La cifra sulla trattativa, dove c'e' la data.
   const conData = [...per].filter(([, v]) => v.data && v.rimborsato > 0);
@@ -602,6 +612,7 @@ export async function annullaContratti(
   const intere = [...per].filter(([, v]) => v.tutta).map(([id]) => id);
   let contratti = 0;
   let trovati = 0;
+  const idContratti: string[] = [];
   for (let i = 0; i < intere.length; i += 100) {
     const fetta = intere.slice(i, i + 100);
     const d = await hubspot(token, `${API}/crm/v3/objects/${CONTRATTO}/search`, {
@@ -629,6 +640,10 @@ export async function annullaContratti(
       (c: any) => !MORTI.includes(String(c.properties?.stato_contratto ?? ""))
     );
     trovati += (d?.results ?? []).length;
+    // TUTTI quelli trovati, non solo quelli scritti adesso: il foglio puo'
+    // essere indietro rispetto a HubSpot, e una riga ancora "Completato" va
+    // sistemata anche se il contratto era gia' a "Recesso" da ieri.
+    for (const c of d?.results ?? []) idContratti.push(String(c.id));
     if (!daFare.length) continue;
     const u = await hubspot(token, `${API}/crm/v3/objects/${CONTRATTO}/batch/update`, {
       method: "POST",
@@ -639,7 +654,7 @@ export async function annullaContratti(
     contratti += (u?.results ?? []).length;
   }
 
-  return { trattative, contratti, senzaContratto: intere.length - trovati };
+  return { trattative, contratti, senzaContratto: intere.length - trovati, idContratti };
 }
 
 export { righeRecessi };

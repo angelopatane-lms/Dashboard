@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/lib/db";
 import { chiaveNome } from "@/lib/nomi";
 import { agganciaRecessi, annullaContratti, marcaRecessed, righeRecessi } from "@/lib/recessi/aggancia";
+import { segnaRecessoSulFoglio } from "@/lib/recessi/foglioContratti";
 
 /**
  * I RECESSI DEL FOGLIO DI MARY, PORTATI SU HUBSPOT OGNI NOTTE.
@@ -181,6 +182,20 @@ export async function GET(req: NextRequest) {
         }))
     );
 
+    /**
+     * E INFINE LA COLONNA STATO DEL FOGLIO DEI CONTRATTI.
+     *
+     * E' il foglio che guardano le persone: un receduto che li' dentro resta
+     * "Completato" e' verde come i contratti buoni. Si scrive dopo HubSpot,
+     * non prima, perche' HubSpot e' la fonte e il foglio la copia.
+     *
+     * Se il foglio non ci lascia entrare la funzione torna `saltato` e il giro
+     * prosegue: il recesso su HubSpot resta scritto, e la riga si recupera la
+     * notte dopo. Non si fa morire un giro notturno per una copia.
+     */
+    const foglio = await segnaRecessoSulFoglio(fuoriDaiBoom.idContratti);
+    if (foglio.saltato) console.warn("[cron/recessi] foglio contratti saltato:", foglio.saltato);
+
     // La memoria si scrive DOPO: se la scrittura su HubSpot fallisce, la
     // riga resta nuova e la notte dopo si riprova.
     const db = getDb();
@@ -232,6 +247,7 @@ export async function GET(req: NextRequest) {
       // Contratto: sono i recessi piu' vecchi dell'oggetto, e non c'e' niente
       // da annullare.
       senzaContratto: fuoriDaiBoom.senzaContratto,
+      foglioContratti: foglio,
       euro: Math.round(daMarcare.reduce((s, a) => s + a.importoBoom, 0)),
       senzaContatto: esito.senzaContatto,
       senzaBoom: esito.senzaBoom,

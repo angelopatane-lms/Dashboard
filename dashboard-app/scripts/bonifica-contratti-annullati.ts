@@ -15,6 +15,7 @@
  */
 import "./env";
 import { annullaContratti } from "@/lib/recessi/aggancia";
+import { segnaRecessoSulFoglio } from "@/lib/recessi/foglioContratti";
 
 const API = "https://api.hubapi.com";
 const BOOM = "2-130365112";
@@ -91,9 +92,19 @@ async function cerca(token: string, obj: string, filtri: any[], props: string[])
   }
 
   const esito = await annullaContratti(token, voci);
-  console.log(`\nSCRITTO:`);
+  console.log(`\nSCRITTO SU HUBSPOT:`);
   console.log(`   trattative con cifra e data: ${esito.trattative}`);
-  console.log(`   contratti messi ad "Annullato": ${esito.contratti}`);
+  console.log(`   contratti messi a "Recesso": ${esito.contratti}`);
   console.log(`   rese per intero senza record Contratto (piu' vecchie dell'oggetto): ${esito.senzaContratto}`);
+
+  const foglio = await segnaRecessoSulFoglio(esito.idContratti);
+  console.log(`\nSUL FOGLIO DEI CONTRATTI:`);
+  if (foglio.saltato) {
+    console.log(`   NON FATTO: ${foglio.saltato}`);
+  } else {
+    console.log(`   righe passate a "Recesso": ${foglio.scritte}`);
+    console.log(`   gia' morte, lasciate stare: ${foglio.gia}`);
+    console.log(`   contratti senza riga nel foglio: ${foglio.senzaRiga}`);
+  }
   process.exit(0);
 })();
