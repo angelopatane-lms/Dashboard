@@ -12,8 +12,8 @@
  *
  * Il verde dell'"Annullato" e' SMORZATO, ed e' smorzato apposta: stessa tinta
  * del verde del "Completato" - 101 gradi, lo stesso identico verde - ma con la
- * saturazione scesa da 38% a 22% e piu' scuro, 52% contro 63%. Non e' un colore
- * diverso, e' lo stesso colore con meno vita: #7BA06A contro #93C47D.
+ * saturazione scesa da 38% a 22% e piu' scuro, 46% contro 63%. Non e' un colore
+ * diverso, e' lo stesso colore con meno vita: #6C8F5C contro #93C47D.
  *
  * La saturazione e' il punto delicato. Al 9% diventava grigio e si confondeva
  * con "Bozza" #D9D9D9 e "Aperto" #666666, che nel foglio ci sono gia': deve
@@ -29,7 +29,7 @@ import crypto from "crypto";
 
 const FOGLIO = "1ufQBMqxMYrTamPLBsfss4KKM4HuKYiIrIw0pktdHzS0";
 const ROSSO = { red: 0.8784314, green: 0.4, blue: 0.4 };          // #E06666
-const VERDE_SPENTO = { red: 0.48235294, green: 0.627451, blue: 0.41568628 }; // #7BA06A
+const VERDE_SPENTO = { red: 0.42352942, green: 0.56078434, blue: 0.36078432 }; // #6C8F5C
 
 const b64 = (v: string | Buffer) =>
   Buffer.from(v as any).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
