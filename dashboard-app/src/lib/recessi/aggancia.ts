@@ -37,14 +37,36 @@ const BOOM = "2-130365112";
 const CONTRATTO = "2-197925802";
 export const RECESSED = "recessed";
 /**
- * La parola che gia' funziona da interruttore.
+ * LA PAROLA CHE SCRIVIAMO SUI CONTRATTI RECEDUTI.
  *
- * Non la inventiamo noi: la ricerca contratti e l'elenco iscritti dei partner
- * filtrano tutt'e due con "Stato Contratto diverso da Annullato", quindi
- * scriverla toglie quel contratto da quelle due viste. Per un receduto e'
- * l'effetto giusto, ma e' un effetto, non una nota a margine.
+ * "Recesso" e non "Annullato", scelta di Angelo del 19 dicembre 2026, perche'
+ * nel foglio dei contratti "Annullato" e' gia' occupato: lo scrive il flusso
+ * da solo quando un contratto viene RIFATTO, e il vecchio muore. Con una
+ * parola sola, un contratto sostituito e uno restituito sarebbero
+ * indistinguibili proprio nella colonna che serve a filtrarli.
+ *
+ * NON E' UN'ETICHETTA, E' UN INTERRUTTORE. La ricerca contratti e l'elenco
+ * iscritti dei partner scartano tutt'e due gli stati morti - "Annullato" e
+ * "Recesso" insieme, dalla lista STATI_MORTI di `_contratti/stati.js` - quindi
+ * scrivere questa parola toglie il contratto da quelle due viste. Per un
+ * receduto e' l'effetto giusto, ma e' un effetto, non una nota a margine: se
+ * un giorno si cambia parola qui, vanno cambiati anche quei due filtri, o i
+ * receduti tornano a comparire fra gli iscritti dei partner.
+ *
+ * Nel campo resta anche qualche "Annullato" scritto il 19 dicembre prima di
+ * questa scelta? No: i 96 sono stati riscritti. Ma i filtri tengono tutt'e due
+ * i valori apposta, perche' escludere una parola in piu' non costa niente e
+ * dimenticarsene costa un receduto che riappare.
  */
-const ANNULLATO = "Annullato";
+const RECESSO = "Recesso";
+/**
+ * Gli stati che dicono "questo contratto non vale piu'", per qualunque motivo.
+ *
+ * Gli stessi due di `_contratti/stati.js` nel progetto dei contratti, dove li
+ * leggono i filtri della ricerca e degli iscritti dei partner. Qui servono a
+ * non scrivere sopra un contratto gia' morto.
+ */
+const MORTI = ["Annullato", RECESSO];
 
 export type Agganciato = {
   riga: RigaRecesso;
@@ -527,10 +549,10 @@ export async function marcaRecessed(
  * DUE SCRITTURE DIVERSE, e vanno distinte. Sulla TRATTATIVA si scrive sempre
  * quanto e' stato reso, anche per un rimborso parziale: li' il numero e' il
  * punto, e "Importo Netto" lo sottrae da solo. Sul CONTRATTO si scrive
- * "Annullato" SOLO se la trattativa non ha piu' niente di buono, perche' quella
+ * "Recesso" SOLO se la trattativa non ha piu' niente di buono, perche' quella
  * parola non e' un'etichetta: la ricerca contratti e l'elenco iscritti dei
- * partner scartano gli annullati, e un contratto con una rata resa e le altre
- * no sparirebbe da tutt'e due pur essendo vivo.
+ * partner scartano i receduti, e un contratto con una rata resa e le altre no
+ * sparirebbe da tutt'e due pur essendo vivo.
  *
  * IMPORTO E DATA VIAGGIANO INSIEME anche qui, come sui Boom: una cifra senza
  * la sua data entra nei totali senza sapere in che mese pesare.
@@ -576,7 +598,7 @@ export async function annullaContratti(
     trattative += (d?.results ?? []).length;
   }
 
-  // 2. "Annullato" sul contratto, solo per le trattative rese per intero.
+  // 2. "Recesso" sul contratto, solo per le trattative rese per intero.
   const intere = [...per].filter(([, v]) => v.tutta).map(([id]) => id);
   let contratti = 0;
   let trovati = 0;
@@ -590,15 +612,28 @@ export async function annullaContratti(
         limit: 100
       })
     });
-    // Solo quelli che non lo sono gia': riscrivere la stessa parola conta
-    // come modifica su HubSpot e sporca la cronologia della proprieta'.
-    const daFare = (d?.results ?? []).filter((c: any) => c.properties?.stato_contratto !== ANNULLATO);
+    /**
+     * SOLO I CONTRATTI ANCORA VIVI.
+     *
+     * Non basta saltare quelli gia' a "Recesso" - riscrivere la stessa parola
+     * conta come modifica su HubSpot e sporca la cronologia della proprieta' -
+     * perche' c'e' un caso peggiore: una trattativa puo' avere anche un
+     * contratto vecchio messo ad "Annullato" dal flusso, cioe' RIFATTO, e
+     * riscriverlo "Recesso" cancellerebbe il motivo per cui era morto.
+     *
+     * Al 19 dicembre 2026 nei dati non succede - 96 contratti su 96 trattative,
+     * nessun doppione - ma succedera' il giorno in cui un cliente rifa' il
+     * contratto e poi recede, ed e' un dato che non si recupera piu'.
+     */
+    const daFare = (d?.results ?? []).filter(
+      (c: any) => !MORTI.includes(String(c.properties?.stato_contratto ?? ""))
+    );
     trovati += (d?.results ?? []).length;
     if (!daFare.length) continue;
     const u = await hubspot(token, `${API}/crm/v3/objects/${CONTRATTO}/batch/update`, {
       method: "POST",
       body: JSON.stringify({
-        inputs: daFare.map((c: any) => ({ id: c.id, properties: { stato_contratto: ANNULLATO } }))
+        inputs: daFare.map((c: any) => ({ id: c.id, properties: { stato_contratto: RECESSO } }))
       })
     });
     contratti += (u?.results ?? []).length;
