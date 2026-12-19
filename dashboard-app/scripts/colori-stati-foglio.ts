@@ -2,16 +2,18 @@
  * I COLORI DEGLI STATI NEL FOGLIO DEI CONTRATTI.
  *
  * Due parole, due colori, decisione di Angelo del 19 dicembre 2026:
- *   "Recesso"   rosso    - il cliente ha restituito i soldi
- *   "Annullato" arancione - il contratto e' stato RIFATTO, ne esiste uno nuovo
+ *   "Recesso"   rosso        - il cliente ha restituito i soldi
+ *   "Annullato" verde scuro  - il contratto e' stato RIFATTO, ne esiste uno nuovo
  *
  * All'inizio li avevamo messi insieme in un OR con lo stesso rosso, perche'
  * finiscono tutt'e due fuori dai conti. Distinguerli a colpo d'occhio e' meglio:
  * gli "Annullato" nel foglio sono 539 nella scheda Contratti e 68 in ICMD 14,
  * e un receduto rosso in mezzo a seicento arancioni si trova subito.
  *
- * L'arancione e' quello della stessa riga di tavolozza Google da cui vengono
- * gia' il verde del Completato e il rosso: "chiaro 1", #F6B26B.
+ * Il verde scuro sta nella stessa colonna del verde chiaro del "Completato",
+ * tre gradini piu' giu': #38761D contro #93C47D. Stessa famiglia perche' un
+ * contratto rifatto non e' una disgrazia - il suo sostituto e' li' accanto,
+ * vivo - ma abbastanza scuro da non confondersi con un contratto buono.
  *
  * Si puo' rilanciare quante volte si vuole: guarda com'e' messo e cambia solo
  * quello che serve.
@@ -21,7 +23,7 @@ import crypto from "crypto";
 
 const FOGLIO = "1ufQBMqxMYrTamPLBsfss4KKM4HuKYiIrIw0pktdHzS0";
 const ROSSO = { red: 0.8784314, green: 0.4, blue: 0.4 };          // #E06666
-const ARANCIONE = { red: 0.9647059, green: 0.69803923, blue: 0.41960785 }; // #F6B26B
+const VERDE_SCURO = { red: 0.21960784, green: 0.4627451, blue: 0.11372549 }; // #38761D
 
 const b64 = (v: string | Buffer) =>
   Buffer.from(v as any).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -49,43 +51,44 @@ const b64 = (v: string | Buffer) =>
   if (!g.ok) throw new Error(`lettura: ${g.status} ${(await g.text()).slice(0, 150)}`);
   const s: any = await g.json();
 
+  /**
+   * SI RIFANNO DA ZERO, non si aggiustano.
+   *
+   * Prima provavo a riscrivere "la regola che nomina Annullato": funzionava la
+   * prima volta, quando quella regola era l'OR con tutt'e due le parole, ma al
+   * secondo giro pescava la regola sbagliata e lasciava una regola "Recesso"
+   * doppia. Buttare giu' tutte quelle che nominano i due stati e rimetterne
+   * due e' l'unico modo che da' sempre lo stesso risultato, quante volte lo si
+   * lanci.
+   */
   const richieste: any[] = [];
   for (const scheda of s.sheets ?? []) {
     const regole: any[] = scheda.conditionalFormats ?? [];
     const formulaDi = (x: any) => String(x.booleanRule?.condition?.values?.[0]?.userEnteredValue ?? "");
-    // La regola da cui partire: quella che oggi nomina "Annullato", da sola o
-    // nell'OR insieme a "Recesso".
-    const i = regole.findIndex((x) => formulaDi(x).includes('"Annullato"'));
-    if (i < 0) { console.log(`   ${scheda.properties.title}: nessuna regola da cui partire, la salto`); continue; }
-    const vecchia = regole[i];
-    const giaSeparate = regole.some((x) => formulaDi(x) === '=$C2:$C="Recesso"');
-    console.log(`   ${scheda.properties.title}: regola n.${i} = ${formulaDi(vecchia)}`);
+    const nostre = regole
+      .map((x, i) => ({ x, i }))
+      .filter(({ x }) => /"(Recesso|Annullato)"/.test(formulaDi(x)));
+    if (!nostre.length) { console.log(`   ${scheda.properties.title}: nessuna regola nostra, la salto`); continue; }
+    console.log(`   ${scheda.properties.title}: ${nostre.length} regole da rifare`);
+    for (const { x, i } of nostre) console.log(`        n.${i} ${formulaDi(x)}`);
 
-    // 1. Quella che c'era diventa il ROSSO del solo "Recesso".
-    richieste.push({ updateConditionalFormatRule: {
-      sheetId: scheda.properties.sheetId, index: i,
-      rule: {
-        ranges: vecchia.ranges,
-        booleanRule: {
-          condition: { type: "CUSTOM_FORMULA", values: [{ userEnteredValue: '=$C2:$C="Recesso"' }] },
-          format: { backgroundColorStyle: { rgbColor: ROSSO } }
-        }
-      } } });
-
-    // 2. E "Annullato" prende una regola sua, arancione, subito dopo.
-    if (giaSeparate) { console.log(`        gia' separate, aggiorno solo i colori`); }
-    const esistente = regole.findIndex((x) => formulaDi(x) === '=$C2:$C="Annullato"' && x !== vecchia);
-    const nuova = {
-      ranges: vecchia.ranges,
-      booleanRule: {
-        condition: { type: "CUSTOM_FORMULA", values: [{ userEnteredValue: '=$C2:$C="Annullato"' }] },
-        format: { backgroundColorStyle: { rgbColor: ARANCIONE } }
-      }
-    };
-    if (esistente >= 0) {
-      richieste.push({ updateConditionalFormatRule: { sheetId: scheda.properties.sheetId, index: esistente, rule: nuova } });
-    } else {
-      richieste.push({ addConditionalFormatRule: { index: i + 1, rule: nuova } });
+    // Gli intervalli si ereditano da quella che c'era: sono gia' quelli giusti.
+    const ranges = nostre[0].x.ranges;
+    // Dalla piu' alta alla piu' bassa, se no gli indici slittano sotto i piedi.
+    for (const { i } of [...nostre].sort((a, b) => b.i - a.i)) {
+      richieste.push({ deleteConditionalFormatRule: { sheetId: scheda.properties.sheetId, index: i } });
+    }
+    const dove = Math.min(...nostre.map((n) => n.i));
+    for (const [formula, colore] of [['=$C2:$C="Recesso"', ROSSO], ['=$C2:$C="Annullato"', VERDE_SCURO]] as [string, any][]) {
+      richieste.push({ addConditionalFormatRule: {
+        index: dove,
+        rule: {
+          ranges,
+          booleanRule: {
+            condition: { type: "CUSTOM_FORMULA", values: [{ userEnteredValue: formula }] },
+            format: { backgroundColorStyle: { rgbColor: colore } }
+          }
+        } } });
     }
   }
   if (!richieste.length) throw new Error("niente da cambiare");
@@ -100,7 +103,7 @@ const b64 = (v: string | Buffer) =>
   const nome = (col: any) => {
     const vicino = (a: number, b: number) => Math.abs(a - b) < 0.02;
     if (vicino(col.red ?? 0, ROSSO.red) && vicino(col.green ?? 0, ROSSO.green) && vicino(col.blue ?? 0, ROSSO.blue)) return "rosso";
-    if (vicino(col.red ?? 0, ARANCIONE.red) && vicino(col.green ?? 0, ARANCIONE.green) && vicino(col.blue ?? 0, ARANCIONE.blue)) return "ARANCIONE";
+    if (vicino(col.red ?? 0, VERDE_SCURO.red) && vicino(col.green ?? 0, VERDE_SCURO.green) && vicino(col.blue ?? 0, VERDE_SCURO.blue)) return "VERDE_SCURO";
     return `r${col.red ?? 0} g${col.green ?? 0} b${col.blue ?? 0}`;
   };
   console.log("\ncom'e' adesso:");
