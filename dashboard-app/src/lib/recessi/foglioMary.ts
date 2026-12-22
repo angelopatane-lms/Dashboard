@@ -46,7 +46,19 @@ export type RigaRecesso = {
   /** Compilata su poche righe, ma quando c'e' aiuta a scegliere il Boom. */
   dataPagamento: string;
   /**
-   * LA COLONNA I, "DATA RIMBORSO": quando i soldi sono usciti davvero.
+   * LA COLONNA I, "DATA RICHIESTA": quando la riga e' entrata nell'elenco.
+   *
+   * NON E' IL RIMBORSO, ed e' proprio questo il punto. Mary considera recesso
+   * una persona gia' dal momento in cui la scrive, ma i soldi escono dopo: in
+   * mediana dodici giorni dopo, in un caso centodue. Angelo ha chiesto questa
+   * colonna a Mary apposta per tenere separati i due momenti.
+   *
+   * SI LEGGE MA NON SI SCRIVE SU HUBSPOT: serve a sapere che un recesso e'
+   * gia' dichiarato anche quando i soldi non sono ancora usciti.
+   */
+  dataRichiesta: string;
+  /**
+   * LA COLONNA J, "DATA RIMBORSO": quando i soldi sono usciti davvero.
    *
    * E' LEI A DECIDERE IN CHE MESE UN RECESSO TOGLIE I SOLDI, deciso da Angelo
    * il 17 dicembre 2026: si toglie nel mese in cui escono, non in quello
@@ -54,16 +66,22 @@ export type RigaRecesso = {
    * cambiano a posteriori - e nemmeno in quello in cui lo scopriamo noi,
    * che sarebbe sempre dicembre per tutti.
    *
-   * LA COLONNA J, "ESEGUITO", NON SI LEGGE. Direbbe la stessa cosa in forma
+   * STAVA IN I FINO AL 22 DICEMBRE 2026, e il codice la leggeva li'. Poi DATA
+   * RICHIESTA si e' infilata in I e ha spostato questa in J, ma la lettura e'
+   * rimasta ferma: su HubSpot e' finita la data della richiesta al posto di
+   * quella del rimborso, e su 49 righe - 198.520 euro - le due cadono in mesi
+   * diversi, cioe' lo storno pesava sul mese sbagliato. SE MARY AGGIUNGE
+   * UN'ALTRA COLONNA IN MEZZO, QUESTA E' LA PRIMA RIGA DA GUARDARE.
+   *
+   * LA COLONNA K, "ESEGUITO", NON SI LEGGE. Direbbe la stessa cosa in forma
    * di spunta, ma Mary non la sta usando: al 17 dicembre 2026 risultavano
    * TRUE solo 72 righe su 206 e nessuna dopo novembre 2025, mentre tutte le
    * righe dell'elenco sono rimborsi eseguiti. Una colonna che non viene
    * aggiornata non e' un dato, e' una trappola.
    *
-   * VUOTA SU 60 RIGHE su 206 al 17 dicembre, e Mary la sta compilando: finche'
-   * manca, il recesso si registra lo stesso con il suo importo, ma non si
-   * puo' attribuire a nessun mese. Il giro notturno riprova finche' non
-   * arriva.
+   * VUOTA SU 76 RIGHE su 208 al 22 dicembre: finche' manca, il recesso si
+   * registra lo stesso - la fase - ma l'importo no, perche' non saprebbe in
+   * che mese pesare. Il giro notturno riprova finche' non arriva.
    */
   dataRimborso: string;
 };
@@ -167,7 +185,8 @@ export async function righeRecessi(): Promise<RigaRecesso[]> {
       importo: soldi(c[4]),
       percorso: (c[5] ?? "").trim(),
       dataPagamento: (c[7] ?? "").trim(),
-      dataRimborso: giorno(c[8])
+      dataRichiesta: giorno(c[8]),
+      dataRimborso: giorno(c[9])
     });
   });
   return fuori;
