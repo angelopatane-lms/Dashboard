@@ -168,7 +168,7 @@ ${css}</style>
     <div class="tessera"><div class="eti">Consulenze</div><div class="num" id="totCons">—</div><div class="pie">svolte, chi si presenta</div></div>
     <div class="tessera"><div class="eti">Vendite</div><div class="num" id="totVend">—</div><div class="pie">nel mese</div></div>
     <div class="tessera soldi"><div class="eti">Fatturato atteso</div><div class="num" id="totAtt">—</div><div class="pie">valore dei contratti</div></div>
-    <div class="tessera soldi"><div class="eti">Caricato</div><div class="num" id="totCar">—</div><div class="pie">incassato nel mese</div></div>
+    <div class="tessera soldi"><div class="eti">Caricato</div><div class="num" id="totCar">—</div><div class="pie">acconti e rate del mese</div></div>
   </div>
 
   <div class="pannello">

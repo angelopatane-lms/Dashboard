@@ -362,7 +362,32 @@ function giorniFeriali(da: string, a: string): number {
         advFissati: r.advFissati, advSvolte: r.advSvolte, advNoShow: r.advNoShow,
         advShowUp: r.advSvolte + r.advNoShow ? r.advSvolte / (r.advSvolte + r.advNoShow) : 0,
         advAlGiorno: r.advisorAttivi.size ? r.advFissati / r.advisorAttivi.size / GIORNI_UTILI : 0,
-        advConversione: r.advSvolte ? r.venditeDaSe / r.advSvolte : 0,
+        /*
+         * LA CONVERSIONE DELLA CATENA ADVISOR E' QUELLA COMPLESSIVA DELLA
+         * SQUADRA - vendite su consulenze, tutte - deciso da Angelo il 22
+         * dicembre 2026.
+         *
+         * Prima era venditeDaSe / advSvolte, e dava a Diventa Coach il 52,8%.
+         * Non era un errore di calcolo: erano due misure che non si
+         * corrispondono. Il denominatore lo da' il tracciamento degli
+         * appuntamenti (quante consulenze su appuntamenti che l'advisor si e'
+         * fissato da solo), il numeratore lo da' il campo Setter del Boom, che
+         * compila chi chiude: quando un setter dietro non c'e', o non si
+         * ricorda, ci mette se stesso. Roberta Cettolo ha il 18% delle
+         * consulenze auto-fissate e il 59% delle vendite marcate "da se'".
+         * A settembre la squadra aveva 1 consulenza da se' e 3 vendite da se':
+         * il 300%, che per un tasso di conversione e' una contraddizione.
+         *
+         * La complessiva non dipende da quel campo: vendite e consulenze si
+         * contano tutte, e nessuna attribuzione le sposta da una catena
+         * all'altra. Si perde la differenza fra i due tipi di appuntamento -
+         * che esiste, in media 23% contro 12% - ma quella differenza e'
+         * misurata con lo stesso campo inaffidabile, quindi e' gonfiata
+         * ovunque, non solo qui.
+         */
+        advConversione: r.consulenze ? r.vendite / r.consulenze : 0,
+        // il vecchio tasso resta misurato, per poterlo guardare
+        advConversioneDaSe: r.advSvolte ? r.venditeDaSe / r.advSvolte : 0,
         venditeDaSe: r.venditeDaSe, attesoDaSe: r.attesoDaSe, cassaDaSe: r.cassaDaSe,
         ticketDaSe: r.venditeDaSe ? Math.round(r.attesoDaSe / r.venditeDaSe) : 0,
         accontoDaSe: r.venditeDaSe ? Math.round(r.cassaDaSe / r.venditeDaSe) : 0,
