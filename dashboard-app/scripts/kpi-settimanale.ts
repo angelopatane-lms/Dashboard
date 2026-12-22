@@ -25,6 +25,7 @@
  *   FATTURATO            fatturato_atteso              esatto (54.500)
  *   CARICATO             tutto l'incassato, rate incl. entro lo 0,3%
  *   INCASSATO SOLO RATE  rate senza ICMD               indicativo (-5%)
+ *                        (dal 22/12/2026 tutti e due senza i Boom "da Evento")
  *   Leads / LEAD UNICI   logica Dashboard              NON replica lo storico
  *   Svolti / VENDITE 1a  Advisor Programmi             NON replica lo storico
  *
@@ -306,13 +307,28 @@ const PROGRAMMI = `(SELECT lower(nome) FROM utente_team_adesso WHERE team_nome =
   // SOLDI.
   const righe = (await boom(token, da, a)).filter((b) => !RE_DA_PRODOTTO.test(b.properties.prodotto ?? ""));
   const noIcmd = righe.filter((b) => !/icmd/i.test(b.properties.prodotto ?? ""));
-  const chiusure = noIcmd.filter((b) => CHIUSURE.has((b.properties.tipologia_di_incasso ?? "").trim()));
-  const rate = noIcmd.filter((b) => (b.properties.tipologia_di_incasso ?? "").trim() === "Rata");
+  // LE VENDITE FATTE ALL'EVENTO NON SONO VENDITE TELEFONICHE (15/12/2026).
+  // Il foglio le ha sempre tenute fuori da AT/AU/AX: settimana 42 aveva una
+  // chiusura "da Evento" e la riga scritta a mano dice 10 vendite e 28.600,
+  // non 11 e 28.850. Il campo e' tipo_di_vendita, non il prodotto: a maggio
+  // l'evento era ICMD e il filtro sul nome bastava, in settimana 50 erano
+  // Academy e LIFE (230 Boom su 270) e il conto era salito a 137 vendite.
+  //
+  // DAL 22/12/2026 FUORI ANCHE DA CARICATO TELEFONICO (AV, AW), RATE (BH) E
+  // % MARKETING (BL), deciso da Angelo: in settimana 51 l'evento metteva
+  // 104.829 euro su 166.700 in una colonna che si chiama "vendite
+  // telefoniche", e la % marketing usciva al 7,78% invece del 20,97%. Quei
+  // soldi restano solo nel CARICATO TOTALE (BD). Prezzo: la settimana 43,
+  // scritta a mano, ha dentro una rata "da Evento" di 4.000 euro (AV 34.812;
+  // con questa regola 31.090).
+  const telefoniche = noIcmd.filter((b) => (b.properties.tipo_di_vendita ?? "").trim() !== "da Evento");
+  const chiusure = telefoniche.filter((b) => CHIUSURE.has((b.properties.tipologia_di_incasso ?? "").trim()));
+  const rate = telefoniche.filter((b) => (b.properties.tipologia_di_incasso ?? "").trim() === "Rata");
   const somma = (L: typeof righe, campo = "importo") =>
     L.reduce((s, b) => s + (Number(b.properties[campo]) || 0), 0);
   const vendite = chiusure.length;
   const incassato = somma(chiusure);
-  const caricato = somma(noIcmd);
+  const caricato = somma(telefoniche);
   const caricatoTot = somma(righe);
   const fatturato = somma(chiusure, "fatturato_atteso");
   const soloRate = somma(rate);
