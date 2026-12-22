@@ -25,7 +25,7 @@
  */
 import fs from "fs";
 
-const GIORNI_LAVORATIVI = 19;   // gennaio 2027, lun-ven, senza 1 e 6
+const GIORNI_LAVORATIVI = Number(process.argv[2]) || 19;   // gennaio 2027: 19 feriali, tolti 1 e 6
 const GIORNI_CALENDARIO = 31;
 const SOGLIA_BRAVO = 2;         // appuntamenti al giorno, oggi
 const BRAVO = 5, MENO = 3;      // l'ipotesi di Angelo

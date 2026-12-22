@@ -1,0 +1,141 @@
+  /* LA STESSA LINGUA DELLE PAGINE SQUADRE, e non per gusto: chi apre questa
+     pagina ha appena chiuso quelle. I colori sono presi da li' uno per uno -
+     il blu notte #17304f delle tessere e dei totali, l'azzurro diluito della
+     riga delle colonne - perche' due pagine che parlano degli stessi numeri
+     devono sembrare la stessa pagina. */
+  :root{
+    --sfondo:#f6f7f9; --carta:#fff; --bordo:#e3e6ea; --testo:#1b1f24;
+    --tenue:#6b7480; --accento:#1f6feb; --riga:#fafbfc;
+    /* Il blu notte: il bianco sopra si legge con un contrasto di dieci a uno,
+       ma si vede che e' blu. */
+    --blu:#17304f;
+    /* Lo stesso blu diluito, che tiene insieme intestazioni e bordi. */
+    --riga-fredda:#eef3fb; --bordo-freddo:#cdddf3;
+    --su-blu:#f2f6fb; --su-blu-tenue:#9fb3cd;
+    --barra:#4f82c2;
+  }
+  @media (prefers-color-scheme: dark){
+    :root{
+      --sfondo:#14171a; --carta:#1c2024; --bordo:#2c3238; --testo:#e8eaed;
+      --tenue:#9aa4b0; --accento:#4c93ff; --riga:#21262c;
+      --riga-fredda:#1b2733; --bordo-freddo:#2f4056; --barra:#5f93d1;
+    }
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--sfondo);color:var(--testo);
+    font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    padding:26px 18px 60px}
+  .foglio{max-width:1240px;margin:0 auto}
+  h1{font-size:23px;font-weight:650;margin:0 0 3px;letter-spacing:-.01em}
+  .sotto{color:var(--tenue);font-size:13.5px;margin:0 0 20px}
+
+  /* LE TESSERE SONO BLU COME IL CRUSCOTTO, e dentro il colore ce l'ha solo il
+     numero: etichetta chiara in maiuscoletto, cifra accesa, riga di servizio
+     nel grigio azzurro. */
+  .tessere{display:grid;grid-template-columns:repeat(auto-fit,minmax(168px,1fr));
+    gap:10px;margin-bottom:18px}
+  .tessera{background:var(--blu);border:1px solid rgba(255,255,255,.1);
+    border-radius:12px;padding:12px 14px}
+  .tessera .eti{color:var(--su-blu);font-size:12px;text-transform:uppercase;
+    letter-spacing:.04em;font-weight:700}
+  .tessera .num{color:var(--su-blu);font-size:25px;font-weight:650;
+    margin-top:2px;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+  .tessera .pie{font-size:11px;margin-top:3px;color:var(--su-blu-tenue)}
+  .tessera.soldi .num{color:#9fd8ff}
+
+  .pannello{background:var(--carta);border:1px solid var(--bordo);
+    border-radius:12px;padding:14px 16px;margin-bottom:16px}
+  .pannello h2{font-size:11.5px;text-transform:uppercase;letter-spacing:.04em;
+    font-weight:700;color:var(--tenue);margin:0 0 12px}
+  .globali{display:flex;flex-wrap:wrap;gap:20px;align-items:flex-end}
+  .campo{display:flex;flex-direction:column;gap:5px}
+  .campo label{font-size:12px;color:var(--tenue)}
+  .campo label em{font-style:normal;opacity:.75}
+  .campo label em::before{content:" · "}
+  input[type=number]{font:inherit;font-size:14px;font-weight:600;width:72px;
+    padding:6px 7px;border:1px solid var(--bordo);border-radius:8px;
+    background:var(--carta);color:var(--testo);text-align:right;
+    font-variant-numeric:tabular-nums;-moz-appearance:textfield}
+  input[type=number]:hover{border-color:var(--bordo-freddo)}
+  input[type=number]:focus{outline:none;border-color:var(--blu);
+    box-shadow:inset 0 0 0 1px var(--blu)}
+  @media (prefers-color-scheme: dark){
+    input[type=number]:focus{border-color:var(--accento);box-shadow:inset 0 0 0 1px var(--accento)}
+  }
+  .scenari{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-left:auto}
+  .scenari .eti{font-size:12px;color:var(--tenue);margin-right:4px}
+  button.scen{border:1px solid var(--bordo);background:var(--carta);color:var(--testo);
+    padding:7px 13px;border-radius:8px;font:inherit;font-size:14px;cursor:pointer}
+  button.scen:hover{border-color:var(--bordo-freddo)}
+  /* LO SCENARIO SCELTO PRENDE LO STESSO BLU delle intestazioni, non l'azzurro
+     dei collegamenti: sulla pagina quel blu c'e' gia' tre volte, e un quarto
+     azzurro diverso sembrerebbe un altro elemento invece dello stesso. */
+  button.scen[aria-pressed="true"]{background:var(--blu);border-color:var(--blu);color:#fff}
+
+  .tabellona{background:var(--carta);border:1px solid var(--bordo);
+    border-radius:12px;overflow:hidden}
+  .scorri{overflow-x:auto}
+  table{border-collapse:collapse;width:100%;min-width:1120px;font-size:14px}
+  /* I campi dei parametri del mese restano comodi: sono tre, non trenta. */
+  .globali input[type=number]{width:84px;padding:7px 9px}
+  thead th{font-size:11px;text-transform:uppercase;letter-spacing:.03em;
+    font-weight:700;background:var(--riga-fredda);color:var(--testo);
+    border-bottom:1px solid var(--bordo-freddo);text-align:right;
+    padding:8px 6px;white-space:nowrap}
+  thead tr:first-child th{color:var(--blu);text-align:center;
+    border-bottom:1px solid var(--bordo-freddo);font-size:11px;letter-spacing:.07em}
+  @media (prefers-color-scheme: dark){ thead tr:first-child th{color:var(--su-blu-tenue)} }
+  thead th.vuota{background:var(--carta);border-bottom-color:var(--bordo)}
+  tbody th{text-align:left;font-weight:650;padding:8px 10px;white-space:nowrap}
+  tbody th small{display:block;font-weight:400;font-size:10.5px;color:var(--tenue);
+    max-width:155px;white-space:normal;line-height:1.3;margin-top:2px}
+  tbody td{padding:4px 6px;text-align:right;font-weight:600;
+    font-variant-numeric:tabular-nums}
+  /* TRE RIGHE PER SQUADRA, e si devono leggere come un blocco solo: la riga
+     chiara e' da dove arrivano i soldi, quella azzurrina chiude il conto.
+     Lo zebrato per riga qui ingannerebbe - accoppierebbe la terza riga di una
+     squadra con la prima della successiva - quindi il colore lo porta il
+     ruolo della riga, non la sua parita'. */
+  tbody tr.sintesi td,tbody tr.sintesi th{background:var(--riga-fredda);
+    font-weight:650;border-bottom:1px solid var(--bordo-freddo)}
+  tbody tr.sintesi th{color:var(--testo)}
+  tbody tr.prima th,tbody tr.prima td{border-top:1px solid var(--bordo-freddo)}
+  tbody th.nome{vertical-align:middle}
+  td.origine,th.origine{text-align:left;color:var(--tenue);font-weight:500;
+    font-size:12px;white-space:nowrap;padding-left:2px;padding-right:10px}
+  tr.sintesi td.origine{color:var(--testo);font-weight:650}
+  td.niente{color:var(--bordo-freddo)}
+  tbody tr:not(.sintesi):hover td{background:#eaf1fb}
+  @media (prefers-color-scheme: dark){ tbody tr:not(.sintesi):hover td{background:#223044} }
+  td.out{color:var(--tenue)}
+  td.soldi{color:var(--testo);font-weight:650}
+  .divisorio{border-left:1px solid var(--bordo-freddo)}
+  /* IL TOTALE CHIUDE COME LE TESSERE HANNO APERTO: stesso blu. In fondo a
+     quattro righe di cifre, una linea sottile non basta a dire che li' finisce
+     l'elenco e comincia la somma. */
+  tfoot th,tfoot td{background:var(--blu);color:var(--su-blu);font-weight:650;
+    padding:11px 8px;font-variant-numeric:tabular-nums;text-align:right}
+  tfoot th{text-align:left;padding-left:10px}
+  tfoot td.vuota{color:var(--su-blu-tenue);font-weight:400;text-align:left;
+    font-size:12px;white-space:nowrap}
+
+  .somma{background:var(--carta);border:1px solid var(--bordo);border-radius:12px;
+    margin-top:16px;padding:6px 16px 14px;display:flex;flex-direction:column}
+  .somma .intestazione{order:-1;display:grid;grid-template-columns:1fr 150px 150px;
+    padding:9px 0 7px;border-bottom:1px solid var(--bordo-freddo)}
+  .somma .intestazione em{font-style:normal;text-align:right;font-size:11px;
+    text-transform:uppercase;letter-spacing:.04em;font-weight:700;color:var(--tenue)}
+  .somma .riga{display:grid;grid-template-columns:1fr 150px 150px;padding:9px 0;
+    font-size:14px;align-items:baseline;border-bottom:1px solid var(--bordo)}
+  .somma .riga span{color:var(--tenue)}
+  .somma .riga b{text-align:right;font-weight:650;font-variant-numeric:tabular-nums}
+  .somma .riga b.muto{color:var(--tenue);font-weight:400}
+  .somma .riga.totale{border-bottom:none;padding-top:12px;font-size:15px}
+  .somma .riga.totale span{color:var(--testo);font-weight:650}
+  .somma .riga.totale b{font-size:19px;letter-spacing:-.01em}
+  .note{margin-top:20px;font-size:13px;color:var(--tenue);line-height:1.65;
+    max-width:900px}
+  .note h2{font-size:11.5px;text-transform:uppercase;letter-spacing:.04em;
+    color:var(--testo);font-weight:700;margin:0 0 9px}
+  .note p{margin:0 0 9px}
+  .note strong{color:var(--testo);font-weight:650}
