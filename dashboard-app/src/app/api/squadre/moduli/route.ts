@@ -1,0 +1,650 @@
+import { NextRequest, NextResponse } from "next/server";
+import { guessCategoria } from "@/lib/campaignCategory";
+
+/**
+ * I MODULI DI UN PERIMETRO: elenco, creazione, modifica, archiviazione.
+ *
+ * Serve la sezione Moduli della pagina del fornitore esterno. Senza questa
+ * rotta l'unico modo di dargli i moduli sarebbe un'utenza HubSpot, e i
+ * permessi dei Moduli si danno sullo strumento, non sul singolo modulo: chi
+ * entra li vede tutti e 1.192, compresi quelli degli altri prodotti.
+ *
+ * IL PERIMETRO E' UN MURO, NON UN FILTRO. Ogni operazione controlla che il
+ * modulo si chiami col prefisso del fornitore, e la creazione il prefisso lo
+ * IMPONE: non c'e' richiesta che possa toccare un modulo di un altro.
+ *
+ * IL NOME DEL MODULO E' LA CAMPAGNA. Nei moduli dell'azienda il campo
+ * nascosto `id_campagna_refresh` ha come valore predefinito il nome del
+ * modulo stesso: e' da li' che il contatto nasce attribuito alla campagna
+ * giusta, ed e' la stessa stringa che la tabella Campagne usa come perimetro.
+ * Per questo il nome non si cambia dopo: cambiarlo spezzerebbe in due la
+ * storia di una campagna, con i contatti vecchi su un'etichetta e i nuovi su
+ * un'altra. Si crea un modulo nuovo, semmai.
+ */
+export const dynamic = "force-dynamic";
+export const fetchCache = "force-no-store";
+export const maxDuration = 60;
+
+const HUBSPOT = "https://api.hubapi.com";
+
+/** Il portale e la regione servono a chi incolla il modulo nella pagina. */
+const PORTALE = "140603915";
+const REGIONE = "eu1";
+
+/**
+ * IL CONSENSO, COPIATO DAI NOSTRI. Misurato il 21 dicembre 2026 sugli ultimi
+ * 40 moduli creati: 25 hanno il consenso esplicito e 15 no, e tutti e 25
+ * usano queste stesse due caselle, con lo stesso id di sottoscrizione e lo
+ * stesso link alla privacy policy. Riscriverlo a mano vorrebbe dire inventare
+ * un testo nuovo per i moduli di un fornitore esterno.
+ */
+const CONSENSO = {
+  type: "explicit_consent_to_process",
+  communicationConsentText: null,
+  communicationsCheckboxes: [
+    {
+      required: true,
+      subscriptionTypeId: 229544092,
+      label: "<p>Acconsento al trattamento dei dati personali</p>"
+    }
+  ],
+  consentToProcessText: null,
+  consentToProcessCheckboxLabel:
+    '<p>Ho letto la <a href="https://www.iubenda.com/privacy-policy/64062432" target="_blank" rel="noopener">Privacy Policy</a></p>',
+  consentToProcessFooterText: null,
+  privacyText: ""
+};
+
+type Campo = {
+  objectTypeId: string;
+  name: string;
+  label: string;
+  required: boolean;
+  hidden: boolean;
+  fieldType: string;
+  defaultValue?: string;
+  validation?: unknown;
+};
+
+type Modulo = {
+  id: string;
+  name: string;
+  createdAt?: string;
+  updatedAt?: string;
+  fieldGroups?: Array<{ fields?: Campo[] }>;
+  configuration?: Record<string, unknown> & {
+    postSubmitAction?: { type: string; value?: string };
+  };
+  displayOptions?: Record<string, unknown> & { submitButtonText?: string };
+};
+
+function autorizzato(req: NextRequest): boolean {
+  const atteso = process.env.SQUADRE_SECRET;
+  return Boolean(atteso) && req.headers.get("authorization") === `Bearer ${atteso}`;
+}
+
+async function hs<T>(metodo: string, percorso: string, corpo?: unknown): Promise<T> {
+  const token = process.env.HUBSPOT_PRIVATE_APP_TOKEN;
+  if (!token) throw new Error("HUBSPOT_PRIVATE_APP_TOKEN non impostata");
+  // UN 403 SUBITO DOPO UN AMBITO NUOVO NON E' UN NO. HubSpot impiega un minuto
+  // a propagarlo e nel frattempo risponde a macchia: misurato il 21 dicembre
+  // 2026, un giro su due. Si riprova due volte prima di arrendersi.
+  for (let tentativo = 0; ; tentativo++) {
+    const r = await fetch(`${HUBSPOT}${percorso}`, {
+      method: metodo,
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      cache: "no-store",
+      body: corpo === undefined ? undefined : JSON.stringify(corpo)
+    });
+    if (r.ok) {
+      const testo = await r.text();
+      return (testo ? JSON.parse(testo) : {}) as T;
+    }
+    if ((r.status === 403 || r.status === 429) && tentativo < 2) {
+      await new Promise((ok) => setTimeout(ok, 2000 * (tentativo + 1)));
+      continue;
+    }
+    const dettaglio = await r.text();
+    let messaggio = dettaglio.slice(0, 200);
+    try {
+      messaggio = (JSON.parse(dettaglio) as { message?: string }).message ?? messaggio;
+    } catch {
+      /* il corpo non era JSON: tiene il testo grezzo */
+    }
+    throw new Error(`HubSpot ${r.status} su ${percorso}: ${messaggio}`);
+  }
+}
+
+/** Il prefisso chiesto, ripulito. Sotto i quattro caratteri non e' un perimetro. */
+function perimetroDi(valore: string | null): string | null {
+  const p = (valore ?? "").trim().toLowerCase();
+  return p.length >= 4 ? p : null;
+}
+
+/**
+ * Lo slug di una campagna: minuscole, cifre e trattini bassi.
+ *
+ * Il prefisso si aggiunge sempre e non si puo' aggirare - chi scrive il nome
+ * gia' prefissato non se lo ritrova doppio, chi scrive "Gennaio 2027" ottiene
+ * "gennaio_2027" col prefisso davanti.
+ */
+function nomeCompleto(prefisso: string, richiesto: string): string {
+  const pulito = richiesto
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+  const senzaPrefisso = pulito.startsWith(prefisso) ? pulito.slice(prefisso.length) : pulito;
+  return `${prefisso}${senzaPrefisso.replace(/^_+/, "")}`;
+}
+
+/**
+ * L'ELENCO COSTA 13 SECONDI, e non per colpa nostra: l'API dei moduli non
+ * sa filtrare per nome, quindi per trovare i due del fornitore bisogna
+ * scorrere tutti i 1.192 del portale, cento per pagina. Misurato il 21
+ * dicembre 2026, due giri di seguito: 13,1 e 13,2 secondi.
+ *
+ * Tenerlo in memoria per qualche minuto non e' un rischio di dati vecchi,
+ * perche' chi scrive lo butta via subito: dopo una creazione o
+ * un'archiviazione il giro successivo torna a leggere HubSpot davvero.
+ */
+let CACHE: { quando: number; moduli: Modulo[] } | null = null;
+const CACHE_MS = 5 * 60 * 1000;
+
+function scordaLElenco() {
+  CACHE = null;
+}
+
+async function tuttiIModuli(): Promise<Modulo[]> {
+  if (CACHE && Date.now() - CACHE.quando < CACHE_MS) return CACHE.moduli;
+  const freschi = await leggiTuttiIModuli();
+  CACHE = { quando: Date.now(), moduli: freschi };
+  return freschi;
+}
+
+async function leggiTuttiIModuli(): Promise<Modulo[]> {
+  const out: Modulo[] = [];
+  let after: string | undefined;
+  for (let pagina = 0; pagina < 30; pagina++) {
+    const d = await hs<{ results?: Modulo[]; paging?: { next?: { after?: string } } }>(
+      "GET",
+      `/marketing/v3/forms?limit=100${after ? `&after=${encodeURIComponent(after)}` : ""}`
+    );
+    out.push(...(d.results ?? []));
+    after = d.paging?.next?.after;
+    if (!after) break;
+  }
+  return out;
+}
+
+/**
+ * QUANTI SI SONO ISCRITTI CON QUESTO MODULO.
+ *
+ * Serve a sapere se il nome si puo' ancora cambiare: finche' non ha raccolto
+ * nessuno non c'e' niente da migrare, e rinominare e' gratis. Si legge una
+ * pagina sola da 50: oltre non conta piu' quanti sono, conta che ce ne sono.
+ */
+async function iscrittiDi(id: string): Promise<{ quanti: number; troncato: boolean }> {
+  try {
+    const d = await hs<{ results?: unknown[] }>(
+      "GET",
+      `/form-integrations/v1/submissions/forms/${encodeURIComponent(id)}?limit=50`
+    );
+    const quanti = (d.results ?? []).length;
+    return { quanti, troncato: quanti >= 50 };
+  } catch (e) {
+    // Un modulo appena nato puo' non avere ancora la sua casella degli invii.
+    console.error("[squadre/moduli] iscritti", e instanceof Error ? e.message : String(e));
+    return { quanti: 0, troncato: false };
+  }
+}
+
+/**
+ * LA CODA DELLE PROVE.
+ *
+ * Un modulo nasce con `_test` in fondo al nome, e siccome il nome E' la
+ * campagna, tutto quello che raccoglie provando finisce su una campagna che
+ * si chiama "..._test". Non e' nascosta: alimenta la tabella come le altre,
+ * ed e' proprio il punto - si prova il giro intero, dal modulo fino ai
+ * numeri, e si vede che funziona.
+ *
+ * Mettere in produzione vuol dire togliere `_test` dal nome. Quello che la
+ * prova ha raccolto non si cancella: gli si svuota la campagna, e sparisce
+ * dalle tabelle restando una persona nel CRM. Niente da cancellare, e
+ * nessun rischio di buttare via un contatto vero per sbaglio.
+ */
+const CODA_PROVA = "_test";
+
+const inProva = (m: Modulo): boolean => (m.name ?? "").toLowerCase().endsWith(CODA_PROVA);
+
+/** Il nome senza la coda delle prove. */
+const senzaCoda = (nome: string): string =>
+  nome.toLowerCase().endsWith(CODA_PROVA) ? nome.slice(0, -CODA_PROVA.length) : nome;
+
+/** Dove quel nome e' scritto, oltre che sul modulo. */
+const DOVE_E_SCRITTA: Array<{ oggetto: string; proprieta: string }> = [
+  { oggetto: "contacts", proprieta: "id_campagna_refresh" },
+  { oggetto: "deals", proprieta: "id_campagna_track" },
+  { oggetto: "2-130365112", proprieta: "id_campagna_track" },
+  { oggetto: "2-130365112", proprieta: "id_campagna_track_last" }
+];
+
+/**
+ * Stacca dalla campagna di prova quello che la prova ha raccolto.
+ *
+ * Non cancella niente: scrive il valore vuoto, che e' quanto basta a far
+ * sparire quelle righe da ogni tabella, visto che si raggruppa per nome
+ * campagna. Le persone restano, con la loro storia e la cronologia della
+ * proprieta', dove quel passaggio si legge ancora.
+ */
+async function svuotaCampagna(valore: string): Promise<Record<string, number>> {
+  const fatti: Record<string, number> = {};
+  for (const { oggetto, proprieta } of DOVE_E_SCRITTA) {
+    try {
+      const trovati = await hs<{ results?: Array<{ id: string }> }>("POST", `/crm/v3/objects/${oggetto}/search`, {
+        filterGroups: [{ filters: [{ propertyName: proprieta, operator: "EQ", value: valore }] }],
+        properties: ["hs_object_id"],
+        limit: 100
+      });
+      const ids = (trovati.results ?? []).map((r) => r.id);
+      if (!ids.length) continue;
+      await hs("POST", `/crm/v3/objects/${oggetto}/batch/update`, {
+        inputs: ids.map((id) => ({ id, properties: { [proprieta]: "" } }))
+      });
+      fatti[`${oggetto}.${proprieta}`] = ids.length;
+    } catch (e) {
+      // Una casella che non si lascia svuotare non deve bloccare il
+      // passaggio in produzione: si annota e si va avanti.
+      console.error("[squadre/moduli] svuota", oggetto, proprieta, e instanceof Error ? e.message : String(e));
+    }
+  }
+  return fatti;
+}
+
+/** I gruppi di campi del modulo, con la campagna riscritta. */
+function conCampagna(m: Modulo, valore: string) {
+  return (m.fieldGroups ?? []).map((g) => ({
+    ...g,
+    fields: (g.fields ?? []).map((c) =>
+      c.name === "id_campagna_refresh" ? { ...c, defaultValue: valore } : c
+    )
+  }));
+}
+
+/**
+ * Stacca anche chi ha compilato in questi ultimi secondi.
+ *
+ * LA RICERCA DEL CRM E' IN RITARDO DI UNA VENTINA DI SECONDI - misurati il
+ * 21 dicembre 2026: una proprieta' appena scritta si trova dopo 16,8 - quindi
+ * chi compila il modulo e subito dopo lo manda in produzione resterebbe
+ * attaccato alla campagna di prova, che e' esattamente il caso di chi sta
+ * finendo di provare.
+ *
+ * Qui non si cerca: si leggono le compilazioni del modulo, che danno le
+ * email, e i contatti si prendono per email con una lettura diretta
+ * (`idProperty`), che l'indice non lo tocca. Si svuota solo chi sta davvero
+ * sulla campagna di prova: chi nel frattempo e' finito altrove non si tocca.
+ */
+async function staccaDalleCompilazioni(fid: string, valore: string): Promise<number> {
+  try {
+    const invii = await hs<{ results?: Array<{ values?: Array<{ name: string; value: string }> }> }>(
+      "GET",
+      `/form-integrations/v1/submissions/forms/${encodeURIComponent(fid)}?limit=50`
+    );
+    const email = [
+      ...new Set(
+        (invii.results ?? [])
+          .map((r) => (r.values ?? []).find((v) => v.name === "email")?.value)
+          .filter((e): e is string => Boolean(e))
+      )
+    ];
+    if (!email.length) return 0;
+
+    const letti = await hs<{ results?: Array<{ id: string; properties?: Record<string, string> }> }>(
+      "POST",
+      "/crm/v3/objects/contacts/batch/read",
+      { idProperty: "email", properties: ["id_campagna_refresh"], inputs: email.map((id) => ({ id })) }
+    );
+    const daSvuotare = (letti.results ?? []).filter((c) => (c.properties ?? {}).id_campagna_refresh === valore);
+    if (!daSvuotare.length) return 0;
+
+    await hs("POST", "/crm/v3/objects/contacts/batch/update", {
+      inputs: daSvuotare.map((c) => ({ id: c.id, properties: { id_campagna_refresh: "" } }))
+    });
+    return daSvuotare.length;
+  } catch (e) {
+    console.error("[squadre/moduli] compilazioni", e instanceof Error ? e.message : String(e));
+    return 0;
+  }
+}
+
+/** Il modulo, ma solo se e' del perimetro: altrimenti per questa rotta non esiste. */
+async function moduloDelPerimetro(id: string, prefisso: string): Promise<Modulo> {
+  const m = await hs<Modulo>("GET", `/marketing/v3/forms/${encodeURIComponent(id)}`);
+  if (!(m.name ?? "").toLowerCase().startsWith(prefisso)) {
+    throw new Error("FUORI_PERIMETRO");
+  }
+  return m;
+}
+
+function campo(
+  name: string,
+  fieldType: string,
+  label: string,
+  required = true,
+  hidden = false,
+  defaultValue?: string
+): Campo {
+  return {
+    objectTypeId: "0-1",
+    name,
+    label,
+    required,
+    hidden,
+    fieldType,
+    ...(defaultValue === undefined ? {} : { defaultValue }),
+    validation: { blockedEmailDomains: [], useDefaultBlockList: false }
+  };
+}
+
+/** Quello che il fornitore vede di un modulo: niente id interni di HubSpot. */
+function inChiaro(m: Modulo, iscritti?: { quanti: number; troncato: boolean }) {
+  const campi = (m.fieldGroups ?? []).flatMap((g) => g.fields ?? []);
+  const refresh = campi.find((c) => c.name === "id_campagna_refresh");
+  return {
+    id: m.id,
+    nome: m.name,
+    creato: m.createdAt ?? null,
+    aggiornato: m.updatedAt ?? null,
+    campagna: refresh?.defaultValue ?? null,
+    // TRE STATI, NON DUE. In prova la campagna e' il nome piu' la coda; in
+    // produzione e' il nome esatto. Qualsiasi altra cosa e' un guasto, e
+    // vuol dire che le conversioni stanno finendo su un'etichetta che
+    // nessuno guarda: la pagina lo dice in rosso.
+    in_prova: inProva(m),
+    campagna_allineata: (refresh?.defaultValue ?? "") === m.name,
+    // Finche' porta `_test` il nome si cambia liberamente: quello che ha
+    // raccolto va staccato comunque, al passaggio in produzione.
+    rinominabile: inProva(m),
+    dopo_invio: m.configuration?.postSubmitAction?.value ?? null,
+    tipo_dopo_invio: m.configuration?.postSubmitAction?.type ?? null,
+    bottone: m.displayOptions?.submitButtonText ?? null,
+    domande: campi.filter((c) => !c.hidden).map((c) => ({ nome: c.name, etichetta: c.label, obbligatoria: c.required })),
+    iscritti: iscritti ? iscritti.quanti : null,
+    iscritti_almeno: iscritti ? iscritti.troncato : false,
+    incorpora:
+      `<script src="https://js-${REGIONE}.hsforms.net/forms/embed/v2.js"></script>\n` +
+      `<script>\n  hbspt.forms.create({ region: "${REGIONE}", portalId: "${PORTALE}", formId: "${m.id}" });\n</script>`
+  };
+}
+
+function errore(e: unknown) {
+  const perche = e instanceof Error ? e.message : String(e);
+  if (perche === "FUORI_PERIMETRO") {
+    return NextResponse.json({ errore: "modulo fuori dal perimetro" }, { status: 403 });
+  }
+  console.error("[squadre/moduli]", perche);
+  return NextResponse.json({ errore: perche }, { status: 502 });
+}
+
+/** ELENCO. */
+export async function GET(req: NextRequest) {
+  if (!autorizzato(req)) return NextResponse.json({ errore: "non autorizzato" }, { status: 401 });
+  const prefisso = perimetroDi(req.nextUrl.searchParams.get("prefisso"));
+  if (!prefisso) return NextResponse.json({ errore: "serve prefisso, almeno 4 caratteri" }, { status: 400 });
+  try {
+    const miei = (await tuttiIModuli())
+      .filter((m) => (m.name ?? "").toLowerCase().startsWith(prefisso))
+      .sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""));
+    // I moduli si leggono tutti insieme: la lista li da' gia' completi di
+    // campi e configurazione, quindi non serve una chiamata per ciascuno.
+    // Gli iscritti si chiedono solo per i moduli del fornitore, che sono una
+    // manciata: una chiamata ciascuno, non una per ognuno dei 1.192.
+    const conIscritti = await Promise.all(
+      miei.map(async (m) => inChiaro(m, await iscrittiDi(m.id)))
+    );
+    return NextResponse.json(
+      { prefisso, moduli: conIscritti, portale: PORTALE, regione: REGIONE },
+      { headers: { "Cache-Control": "no-store" } }
+    );
+  } catch (e) {
+    return errore(e);
+  }
+}
+
+/** CREAZIONE: un modulo nuovo, col prefisso imposto e la campagna gia' dentro. */
+export async function POST(req: NextRequest) {
+  if (!autorizzato(req)) return NextResponse.json({ errore: "non autorizzato" }, { status: 401 });
+  let corpo: {
+    prefisso?: string;
+    nome?: string;
+    dopo_invio?: string;
+    bottone?: string;
+    telefono?: boolean;
+    privacy?: boolean;
+  };
+  try {
+    corpo = await req.json();
+  } catch {
+    return NextResponse.json({ errore: "corpo non valido" }, { status: 400 });
+  }
+  const prefisso = perimetroDi(corpo.prefisso ?? null);
+  if (!prefisso) return NextResponse.json({ errore: "serve prefisso, almeno 4 caratteri" }, { status: 400 });
+  const scelto = nomeCompleto(prefisso, corpo.nome ?? "");
+  // Nasce sempre in prova: il nome porta la coda, e la campagna e' il nome.
+  const nome = `${senzaCoda(scelto)}${CODA_PROVA}`;
+  if (senzaCoda(scelto).length <= prefisso.length) {
+    return NextResponse.json({ errore: "serve un nome per la campagna" }, { status: 400 });
+  }
+
+  // IL NOME DECIDE LA SQUADRA, E NON SOLO IL PERIMETRO. La categoria si legge
+  // per sottostringa e vince la prima riga dell'elenco: siccome "div_coach_",
+  // "imprenditoria_" e "mbe_mktg_" stanno PRIMA di "mbe_mngt_", una campagna
+  // chiamata "lms_mbe_mngt_mmp_imprenditoria_2027" finisce in Imprenditoria -
+  // provato il 21 dicembre 2026 - e i suoi lead escono dalla squadra
+  // Management pur stando nel perimetro del fornitore. Qui si ferma prima che
+  // nasca, perche' dopo si correggerebbe solo creando un modulo nuovo.
+  const attesa = guessCategoria(prefisso);
+  const avrebbe = guessCategoria(senzaCoda(nome));
+  if (avrebbe !== attesa) {
+    return NextResponse.json(
+      {
+        errore: `questo nome porterebbe la campagna in "${avrebbe}" invece che in "${attesa}": ` +
+          `cambia la parola che la dirotta`,
+        categoria_attesa: attesa,
+        categoria_ottenuta: avrebbe
+      },
+      { status: 400 }
+    );
+  }
+
+  const dopoInvio = (corpo.dopo_invio ?? "").trim();
+  if (dopoInvio && !/^https:\/\//i.test(dopoInvio)) {
+    return NextResponse.json({ errore: "l'indirizzo dopo l'invio deve cominciare con https://" }, { status: 400 });
+  }
+
+  const ora = new Date().toISOString();
+  const gruppo = (fields: Campo[]) => ({ groupType: "default_group", richTextType: "text", fields });
+  const nuovo = {
+    name: nome,
+    formType: "hubspot",
+    // HubSpot vuole queste due anche in creazione: senza, risponde 400
+    // "Some required fields were not set: [createdAt]". Le riscrive da se'.
+    createdAt: ora,
+    updatedAt: ora,
+    archived: false,
+    fieldGroups: [
+      gruppo([campo("firstname", "single_line_text", "Nome"), campo("lastname", "single_line_text", "Cognome")]),
+      gruppo([campo("email", "email", "Email")]),
+      ...(corpo.telefono === false ? [] : [gruppo([campo("phone", "phone", "Telefono")])]),
+      gruppo([
+        // I TRE NASCOSTI DEI NOSTRI MODULI. Sugli ultimi 40 creati:
+        // `referral` 28 volte, `id_campagna_refresh` 27, `id_campagna` 16.
+        // Il primo e' l'attribuzione vera - da li' la Dashboard capisce di
+        // quale campagna e' il contatto - e vale il nome del modulo.
+        campo("id_campagna_refresh", "single_line_text", "Campagna", false, true, nome),
+        campo("referral", "single_line_text", "Referral", false, true),
+        { ...campo("id_campagna", "multiple_checkboxes", "Campagne", false, true), validation: undefined }
+      ])
+    ],
+    configuration: {
+      language: "it",
+      cloneable: true,
+      editable: true,
+      archivable: true,
+      recaptchaEnabled: false,
+      notifyContactOwner: false,
+      createNewContactForNewEmail: false,
+      prePopulateKnownValues: true,
+      allowLinkToResetKnownValues: false,
+      postSubmitAction: dopoInvio
+        ? { type: "redirect_url", value: dopoInvio }
+        : { type: "thank_you", value: "Grazie, ti ricontattiamo a breve." }
+    },
+    displayOptions: {
+      renderRawHtml: false,
+      theme: "default_style",
+      submitButtonText: (corpo.bottone ?? "").trim() || "Invia",
+      style: {},
+      cssClass: ""
+    },
+    legalConsentOptions: corpo.privacy === false ? { type: "none" } : CONSENSO
+  };
+
+  try {
+    const creato = await hs<Modulo>("POST", "/marketing/v3/forms", nuovo);
+    scordaLElenco();
+    return NextResponse.json({ modulo: inChiaro(creato) }, { status: 201 });
+  } catch (e) {
+    return errore(e);
+  }
+}
+
+/** MODIFICA: quello che cambia da una campagna all'altra, non il nome. */
+export async function PATCH(req: NextRequest) {
+  if (!autorizzato(req)) return NextResponse.json({ errore: "non autorizzato" }, { status: 401 });
+  let corpo: {
+    prefisso?: string;
+    id?: string;
+    dopo_invio?: string;
+    bottone?: string;
+    nome?: string;
+    produzione?: boolean;
+  };
+  try {
+    corpo = await req.json();
+  } catch {
+    return NextResponse.json({ errore: "corpo non valido" }, { status: 400 });
+  }
+  const prefisso = perimetroDi(corpo.prefisso ?? null);
+  if (!prefisso) return NextResponse.json({ errore: "serve prefisso, almeno 4 caratteri" }, { status: 400 });
+  if (!corpo.id) return NextResponse.json({ errore: "serve l'id del modulo" }, { status: 400 });
+
+  const dopoInvio = (corpo.dopo_invio ?? "").trim();
+  if (dopoInvio && !/^https:\/\//i.test(dopoInvio)) {
+    return NextResponse.json({ errore: "l'indirizzo dopo l'invio deve cominciare con https://" }, { status: 400 });
+  }
+
+  try {
+    const m = await moduloDelPerimetro(corpo.id, prefisso);
+    const patch: Record<string, unknown> = {};
+
+    // IL NOME si cambia solo finche' il modulo e' in prova: dopo, quel nome
+    // e' gia' scritto sui contatti raccolti e nel foglio della spesa.
+    const nomeNuovo = (corpo.nome ?? "").trim() ? nomeCompleto(prefisso, corpo.nome ?? "") : "";
+    if (nomeNuovo && nomeNuovo !== m.name) {
+      if (!inProva(m)) {
+        return NextResponse.json(
+          {
+            errore:
+              "questo modulo e' gia' in produzione: il suo nome e' la campagna, ed e' scritto sui contatti " +
+              "che ha raccolto e nel foglio della spesa. Per cambiarlo, scrivi a chi segue la Dashboard."
+          },
+          { status: 409 }
+        );
+      }
+      if (nomeNuovo.length <= prefisso.length) {
+        return NextResponse.json({ errore: "serve un nome per la campagna" }, { status: 400 });
+      }
+      const attesa = guessCategoria(prefisso);
+      const avrebbe = guessCategoria(senzaCoda(nomeNuovo));
+      if (avrebbe !== attesa) {
+        return NextResponse.json(
+          { errore: `questo nome porterebbe la campagna in "${avrebbe}" invece che in "${attesa}": cambia la parola che la dirotta` },
+          { status: 400 }
+        );
+      }
+      const conCoda = `${senzaCoda(nomeNuovo)}${CODA_PROVA}`;
+      patch.name = conCoda;
+      patch.fieldGroups = conCampagna(m, conCoda);
+    }
+
+    // IL PASSAGGIO IN PRODUZIONE: da qui in poi quello che il modulo raccoglie
+    // entra nella campagna vera. Dalla pagina non si torna indietro, perche'
+    // rimettere in prova vorrebbe dire staccare dalla campagna gente che ci e'
+    // gia' entrata.
+    let staccati: Record<string, number> | null = null;
+    if (corpo.produzione === true) {
+      if (!inProva(m)) {
+        return NextResponse.json({ errore: "questo modulo e' gia' in produzione" }, { status: 409 });
+      }
+      const inPiedi = (patch.name as string) ?? m.name;
+      const nomeFinale = senzaCoda(inPiedi);
+      patch.name = nomeFinale;
+      patch.fieldGroups = conCampagna(m, nomeFinale);
+      // Prima si stacca cio' che la prova ha raccolto, poi si rinomina: se
+      // qualcosa andasse storto a meta', meglio un modulo ancora in prova con
+      // le sue righe gia' staccate che una campagna vera piena di finti.
+      staccati = await svuotaCampagna(inPiedi);
+      // ...e poi chi la ricerca non ha ancora visto.
+      const freschi = await staccaDalleCompilazioni(corpo.id, inPiedi);
+      if (freschi) {
+        staccati["contacts.id_campagna_refresh"] = Math.max(
+          staccati["contacts.id_campagna_refresh"] ?? 0,
+          freschi
+        );
+      }
+    }
+
+    if (dopoInvio) {
+      patch.configuration = { ...m.configuration, postSubmitAction: { type: "redirect_url", value: dopoInvio } };
+    }
+    if ((corpo.bottone ?? "").trim()) {
+      patch.displayOptions = { ...m.displayOptions, submitButtonText: (corpo.bottone ?? "").trim() };
+    }
+    if (!Object.keys(patch).length) {
+      return NextResponse.json({ errore: "niente da cambiare" }, { status: 400 });
+    }
+    const aggiornato = await hs<Modulo>("PATCH", `/marketing/v3/forms/${encodeURIComponent(corpo.id)}`, patch);
+    scordaLElenco();
+    return NextResponse.json({
+      modulo: inChiaro(aggiornato, await iscrittiDi(corpo.id)),
+      ...(staccati ? { staccati } : {})
+    });
+  } catch (e) {
+    return errore(e);
+  }
+}
+
+/**
+ * ARCHIVIAZIONE. Da HubSpot il modulo sparisce dall'elenco e dall'API: resta
+ * negli eliminati di recente, da dove lo si ripesca solo dall'interfaccia.
+ * Un modulo gia' incollato in una pagina smette di funzionare, quindi la
+ * conferma la chiede la pagina prima di arrivare qui.
+ */
+export async function DELETE(req: NextRequest) {
+  if (!autorizzato(req)) return NextResponse.json({ errore: "non autorizzato" }, { status: 401 });
+  const q = req.nextUrl.searchParams;
+  const prefisso = perimetroDi(q.get("prefisso"));
+  const id = q.get("id");
+  if (!prefisso) return NextResponse.json({ errore: "serve prefisso, almeno 4 caratteri" }, { status: 400 });
+  if (!id) return NextResponse.json({ errore: "serve l'id del modulo" }, { status: 400 });
+  try {
+    const m = await moduloDelPerimetro(id, prefisso);
+    await hs("DELETE", `/marketing/v3/forms/${encodeURIComponent(id)}`);
+    scordaLElenco();
+    return NextResponse.json({ archiviato: m.name });
+  } catch (e) {
+    return errore(e);
+  }
+}

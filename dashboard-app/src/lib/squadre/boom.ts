@@ -29,7 +29,7 @@ import { categoriaProdotto, CATEGORIE_PRODOTTO } from "@/lib/squadre/prodotti";
 import { estremiRoma, sfoglia } from "@/lib/report/giornaliero";
 
 const HUBSPOT = "https://api.hubapi.com";
-const BOOM = "2-130365112";
+export const BOOM = "2-130365112";
 /** Il valore interno, non l'etichetta "Richiesta rimborso" che si vede a schermo. */
 const RIMBORSO = "recessed";
 
