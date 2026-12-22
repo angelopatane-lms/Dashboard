@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { AUTH_COOKIE, livelloDaCookie, paginaDelLivello } from "@/lib/auth";
+import { AUTH_COOKIE, apreLeApiRidotte, livelloDaCookie, paginaDelLivello } from "@/lib/auth";
 
 /**
  * Le rotte che le pagine sotto /pubblico interrogano, e SOLO IN LETTURA.
@@ -54,7 +54,11 @@ export async function middleware(request: NextRequest) {
     // non porta ai Setter, e viceversa.
     const pagina = paginaDelLivello(livello);
     if (percorso === pagina || percorso === `${pagina}/`) return NextResponse.next();
-    if (API_RIDOTTE.has(percorso) && request.method === "GET") return NextResponse.next();
+    // Solo i livelli che hanno una tabella da riempire. Il simulatore no: i
+    // suoi numeri sono dentro la pagina.
+    if (apreLeApiRidotte(livello) && API_RIDOTTE.has(percorso) && request.method === "GET") {
+      return NextResponse.next();
+    }
     // Chi ha la password ridotta e chiede altro non e' un estraneo: e' entrato
     // e sta bussando dove non gli spetta. Un 403 lo dice; il 401 farebbe
     // ricomparire la finestra della password a chi l'ha appena inserita.

@@ -332,7 +332,14 @@ function giorniFeriali(da: string, a: string): number {
   // numeri veri senza rifare questo giro, che su 51 giorni e' un minuto buono.
   const misura = {
     misuratoIl: new Date().toISOString().slice(0, 10),
-    finestra: { da: DA, a: A, giorni: Math.round((Date.parse(A) - Date.parse(DA)) / 86400000) + 1 },
+    finestra: {
+      da: DA, a: A,
+      giorni: Math.round((Date.parse(A) - Date.parse(DA)) / 86400000) + 1,
+      // I giorni in cui si e' lavorato: e' il metro con cui si dice "quanti al
+      // giorno se ne fissano oggi", e senza di lui il confronto col ritmo
+      // chiesto a gennaio non si puo' fare.
+      feriali: GIORNI_UTILI
+    },
     squadre: squadre.filter((s) => !s.separata).map((s) => {
       const r = per.get(s.nome)!;
       return {

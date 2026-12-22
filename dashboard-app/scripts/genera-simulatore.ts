@@ -25,6 +25,36 @@
  */
 import fs from "fs";
 
+/*
+ * DUE COPIE, DALLO STESSO CODICE.
+ *
+ *   npx tsx scripts/genera-simulatore.ts            quella di lavoro
+ *   npx tsx scripts/genera-simulatore.ts --pubblica  quella da condividere
+ *
+ * La differenza e' una sola: la copia da condividere non porta i nomi dei
+ * setter col loro ritmo individuale. Dietro una password ci va comunque un
+ * pubblico piu' largo di chi lavora ai numeri, e le prestazioni di una persona
+ * con nome e cognome non servono a leggere una proiezione per squadra.
+ * Il conteggio resta - due a ritmo alto, tre a ritmo basso - perche' quello si
+ * cambia nel simulatore ed e' la leva.
+ */
+const PUBBLICA = process.argv.includes("--pubblica");
+
+/*
+ * --squadre scrive i numeri nel progetto delle pagine per squadra, dove il
+ * simulatore vive dietro il pass della direzione. Li' la pagina non porta
+ * dentro di se' nessuna cifra: le chiede a una rotta che controlla il pass,
+ * e questo file e' quello che la rotta consegna.
+ *
+ * PERCHE' UN FILE E NON UNA MISURA DAL VIVO. Misurare vuol dire sfogliare
+ * tre mesi di Boom e di appuntamenti: due minuti buoni, che nessuna pagina
+ * web puo' far aspettare e nessuna funzione Vercel puo' reggere. I tassi
+ * cambiano lentamente - sono medie su tre mesi - quindi si rimisurano quando
+ * serve, e la pagina dice sempre di quando sono.
+ */
+const PER_SQUADRE = process.argv.includes("--squadre");
+const CARTELLA_SQUADRE = "C:/Users/Angelo/Desktop/Windserf/Squadre";
+
 const m = JSON.parse(fs.readFileSync("scripts/_tassi-misurati.json", "utf8"));
 const css = fs.readFileSync("scripts/simulatore.css", "utf8");
 const VIA = ["Giusy Pucci"];  // Advisor ICMD dal 1 gennaio 2027
@@ -52,10 +82,19 @@ const squadre = m.squadre
       advSvolte: s.advSvolte ?? 0,
       advVendite: s.venditeDaSe ?? 0,
       advTicket: s.ticketDaSe ?? 0,
+      // QUANTI SE NE FISSANO OGGI, in quella squadra, al giorno: setter e
+      // advisor insieme. Serve a leggere la proiezione per quello che e' - il
+      // valore di una regola se viene tenuta - invece che come una previsione.
+      oggiAlGiorno: +(((s.fissati + (s.advFissati ?? 0)) / (m.finestra.feriali || 65))).toFixed(1),
       advAcconto: s.accontoDaSe ?? 0,
-      chi: haSetter
-        ? suoi.map((x: any) => `${x.nome} ${x.alGiorno}`).join(" · ")
-        : "nessun setter: gli appuntamenti glieli fissano setter di altre squadre"
+      // UNO PER RIGA, non una sfilza separata da puntini: sotto il nome della
+      // squadra si leggono come un elenco di persone, che e' quello che sono.
+      elenco: haSetter ? suoi.map((x: any) => `${x.nome} ${x.alGiorno}`) : [],
+      chi: !haSetter
+        ? "nessun setter: gli appuntamenti glieli fissano setter di altre squadre"
+        : PUBBLICA
+          ? `${suoi.length} setter`
+          : suoi.map((x: any) => `${x.nome} ${x.alGiorno}`).join(" · ")
     };
   });
 
@@ -64,7 +103,7 @@ const vuota = '<td class="niente">·</td>';
 const righe = squadre.map((s: any, i: number) => `
       <tr class="prima">
         <th scope="rowgroup" rowspan="3" class="nome">${s.nome}<small>${s.chi}</small></th>
-        <td class="origine">dai setter</td>
+        <td class="origine">fissati dai setter</td>
         <td><input type="number" id="bravi${i}" value="${s.bravi}" min="0" step="1" aria-label="${s.nome}: setter a ritmo alto"></td>
         <td><input type="number" id="meno${i}" value="${s.meno}" min="0" step="1" aria-label="${s.nome}: setter a ritmo basso"></td>
         <td><input type="number" id="show${i}" value="${s.showUp}" min="0" max="100" step="0.1" aria-label="${s.nome}: show up dei setter"></td>
@@ -191,7 +230,7 @@ ${css}</style>
 
   <div class="note">
     <h2>Come leggerla</h2>
-    <p><strong>Ogni squadra ha due catene e una somma.</strong> <em>Dai setter</em>: appuntamenti =
+    <p><strong>Ogni squadra ha due catene e una somma.</strong> <em>Fissati dai setter</em>: appuntamenti =
        (setter a ritmo alto &times; 5 + gli altri &times; 3) &times; giorni. <em>Fissati dagli advisor</em>: la regola
        nuova, appuntamenti = advisor &times; 3 &times; giorni. Poi tutte e due allo stesso modo: consulenze =
        appuntamenti &times; show up, vendite = consulenze &times; conversione.</p>
@@ -308,6 +347,21 @@ conta();
 </body>
 </html>`;
 
-fs.writeFileSync("scripts/simulatore/index.html", html);
-console.log(`scritto scripts/simulatore/index.html  (${(html.length / 1024).toFixed(1)} KB, ${squadre.length} squadre)`);
+if (PER_SQUADRE) {
+  const fuori = {
+    misuratoIl: new Date().toLocaleDateString("it-IT", { timeZone: "Europe/Rome" }),
+    finestra: m.finestra,
+    squadre
+  };
+  const dove = `${CARTELLA_SQUADRE}/dati/tassi.json`;
+  fs.mkdirSync(`${CARTELLA_SQUADRE}/dati`, { recursive: true });
+  fs.writeFileSync(dove, JSON.stringify(fuori, null, 2));
+  console.log(`scritto ${dove}  (${squadre.length} squadre, misurato oggi)`);
+  process.exit(0);
+}
+
+const dove = PUBBLICA ? "public/simulatore.html" : "scripts/simulatore/index.html";
+fs.writeFileSync(dove, html);
+console.log(`scritto ${dove}  (${(html.length / 1024).toFixed(1)} KB, ${squadre.length} squadre)` +
+  (PUBBLICA ? "  — senza i nomi delle persone" : ""));
 for (const s of squadre) console.log(`   ${s.nome.padEnd(15)} setter ${s.bravi}+${s.meno}  advisor ${s.advisor} (oggi ${s.advOggi}/g)  show ${s.showUp}/${s.advShow}  conv ${s.conv}/${s.advConv}`);

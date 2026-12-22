@@ -1,0 +1,550 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Simulatore fatturato atteso e caricato</title>
+<meta name="claude:search" content="Simulatore di fatturato atteso e caricato per le squadre commerciali a gennaio 2027. Due catene per ogni squadra: gli appuntamenti che fissano i setter (5 al giorno i piu' bravi, 3 gli altri) e i 3 al giorno che ogni advisor deve fissarsi da solo per la regola nuova. Si cambiano giorni lavorativi, ritmo, numero di persone, show up, conversione, prezzo medio e incasso immediato, e la pagina ricalcola vendite, fatturato atteso e caricato del mese per squadra e in totale. Solo vendite High Ticket telefoniche; niente biglietti ICMD, niente vendite da evento, niente rate di vendite di altri mesi.">
+<style>
+  /* LA STESSA LINGUA DELLE PAGINE SQUADRE, e non per gusto: chi apre questa
+     pagina ha appena chiuso quelle. I colori sono presi da li' uno per uno -
+     il blu notte #17304f delle tessere e dei totali, l'azzurro diluito della
+     riga delle colonne - perche' due pagine che parlano degli stessi numeri
+     devono sembrare la stessa pagina. */
+  :root{
+    --sfondo:#f6f7f9; --carta:#fff; --bordo:#e3e6ea; --testo:#1b1f24;
+    --tenue:#6b7480; --accento:#1f6feb; --riga:#fafbfc;
+    /* Il blu notte: il bianco sopra si legge con un contrasto di dieci a uno,
+       ma si vede che e' blu. */
+    --blu:#17304f;
+    /* Lo stesso blu diluito, che tiene insieme intestazioni e bordi. */
+    --riga-fredda:#eef3fb; --bordo-freddo:#cdddf3;
+    --su-blu:#f2f6fb; --su-blu-tenue:#9fb3cd;
+    --barra:#4f82c2;
+  }
+  @media (prefers-color-scheme: dark){
+    :root{
+      --sfondo:#14171a; --carta:#1c2024; --bordo:#2c3238; --testo:#e8eaed;
+      --tenue:#9aa4b0; --accento:#4c93ff; --riga:#21262c;
+      --riga-fredda:#1b2733; --bordo-freddo:#2f4056; --barra:#5f93d1;
+    }
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--sfondo);color:var(--testo);
+    font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    padding:26px 18px 60px}
+  .foglio{max-width:1240px;margin:0 auto}
+  h1{font-size:23px;font-weight:650;margin:0 0 3px;letter-spacing:-.01em}
+  .sotto{color:var(--tenue);font-size:13.5px;margin:0 0 20px}
+
+  /* LE TESSERE SONO BLU COME IL CRUSCOTTO, e dentro il colore ce l'ha solo il
+     numero: etichetta chiara in maiuscoletto, cifra accesa, riga di servizio
+     nel grigio azzurro. */
+  .tessere{display:grid;grid-template-columns:repeat(auto-fit,minmax(168px,1fr));
+    gap:10px;margin-bottom:18px}
+  .tessera{background:var(--blu);border:1px solid rgba(255,255,255,.1);
+    border-radius:12px;padding:12px 14px}
+  .tessera .eti{color:var(--su-blu);font-size:12px;text-transform:uppercase;
+    letter-spacing:.04em;font-weight:700}
+  .tessera .num{color:var(--su-blu);font-size:25px;font-weight:650;
+    margin-top:2px;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+  .tessera .pie{font-size:11px;margin-top:3px;color:var(--su-blu-tenue)}
+  .tessera.soldi .num{color:#9fd8ff}
+
+  .pannello{background:var(--carta);border:1px solid var(--bordo);
+    border-radius:12px;padding:14px 16px;margin-bottom:16px}
+  .pannello h2{font-size:11.5px;text-transform:uppercase;letter-spacing:.04em;
+    font-weight:700;color:var(--tenue);margin:0 0 12px}
+  .globali{display:flex;flex-wrap:wrap;gap:20px;align-items:flex-end}
+  .campo{display:flex;flex-direction:column;gap:5px}
+  .campo label{font-size:12px;color:var(--tenue)}
+  .campo label em{font-style:normal;opacity:.75}
+  .campo label em::before{content:" · "}
+  input[type=number]{font:inherit;font-size:14px;font-weight:600;width:72px;
+    padding:6px 7px;border:1px solid var(--bordo);border-radius:8px;
+    background:var(--carta);color:var(--testo);text-align:right;
+    font-variant-numeric:tabular-nums;-moz-appearance:textfield}
+  input[type=number]:hover{border-color:var(--bordo-freddo)}
+  input[type=number]:focus{outline:none;border-color:var(--blu);
+    box-shadow:inset 0 0 0 1px var(--blu)}
+  @media (prefers-color-scheme: dark){
+    input[type=number]:focus{border-color:var(--accento);box-shadow:inset 0 0 0 1px var(--accento)}
+  }
+  .scenari{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-left:auto}
+  .scenari .eti{font-size:12px;color:var(--tenue);margin-right:4px}
+  button.scen{border:1px solid var(--bordo);background:var(--carta);color:var(--testo);
+    padding:7px 13px;border-radius:8px;font:inherit;font-size:14px;cursor:pointer}
+  button.scen:hover{border-color:var(--bordo-freddo)}
+  /* LO SCENARIO SCELTO PRENDE LO STESSO BLU delle intestazioni, non l'azzurro
+     dei collegamenti: sulla pagina quel blu c'e' gia' tre volte, e un quarto
+     azzurro diverso sembrerebbe un altro elemento invece dello stesso. */
+  button.scen[aria-pressed="true"]{background:var(--blu);border-color:var(--blu);color:#fff}
+
+  .tabellona{background:var(--carta);border:1px solid var(--bordo);
+    border-radius:12px;overflow:hidden}
+  .scorri{overflow-x:auto}
+  table{border-collapse:collapse;width:100%;min-width:1120px;font-size:14px}
+  /* I campi dei parametri del mese restano comodi: sono tre, non trenta. */
+  .globali input[type=number]{width:84px;padding:7px 9px}
+  thead th{font-size:11px;text-transform:uppercase;letter-spacing:.03em;
+    font-weight:700;background:var(--riga-fredda);color:var(--testo);
+    border-bottom:1px solid var(--bordo-freddo);text-align:right;
+    padding:8px 6px;white-space:nowrap}
+  thead tr:first-child th{color:var(--blu);text-align:center;
+    border-bottom:1px solid var(--bordo-freddo);font-size:11px;letter-spacing:.07em}
+  @media (prefers-color-scheme: dark){ thead tr:first-child th{color:var(--su-blu-tenue)} }
+  thead th.vuota{background:var(--carta);border-bottom-color:var(--bordo)}
+  tbody th{text-align:left;font-weight:650;padding:8px 10px;white-space:nowrap}
+  tbody th small{display:block;font-weight:400;font-size:10.5px;color:var(--tenue);
+    max-width:155px;white-space:normal;line-height:1.3;margin-top:2px}
+  tbody td{padding:4px 6px;text-align:right;font-weight:600;
+    font-variant-numeric:tabular-nums}
+  /* TRE RIGHE PER SQUADRA, e si devono leggere come un blocco solo: la riga
+     chiara e' da dove arrivano i soldi, quella azzurrina chiude il conto.
+     Lo zebrato per riga qui ingannerebbe - accoppierebbe la terza riga di una
+     squadra con la prima della successiva - quindi il colore lo porta il
+     ruolo della riga, non la sua parita'. */
+  tbody tr.sintesi td,tbody tr.sintesi th{background:var(--riga-fredda);
+    font-weight:650;border-bottom:1px solid var(--bordo-freddo)}
+  tbody tr.sintesi th{color:var(--testo)}
+  tbody tr.prima th,tbody tr.prima td{border-top:1px solid var(--bordo-freddo)}
+  tbody th.nome{vertical-align:middle}
+  td.origine,th.origine{text-align:left;color:var(--tenue);font-weight:500;
+    font-size:12px;white-space:nowrap;padding-left:2px;padding-right:10px}
+  tr.sintesi td.origine{color:var(--testo);font-weight:650}
+  td.niente{color:var(--bordo-freddo)}
+  tbody tr:not(.sintesi):hover td{background:#eaf1fb}
+  @media (prefers-color-scheme: dark){ tbody tr:not(.sintesi):hover td{background:#223044} }
+  td.out{color:var(--tenue)}
+  td.soldi{color:var(--testo);font-weight:650}
+  .divisorio{border-left:1px solid var(--bordo-freddo)}
+  /* IL TOTALE CHIUDE COME LE TESSERE HANNO APERTO: stesso blu. In fondo a
+     quattro righe di cifre, una linea sottile non basta a dire che li' finisce
+     l'elenco e comincia la somma. */
+  tfoot th,tfoot td{background:var(--blu);color:var(--su-blu);font-weight:650;
+    padding:11px 8px;font-variant-numeric:tabular-nums;text-align:right}
+  tfoot th{text-align:left;padding-left:10px}
+  tfoot td.vuota{color:var(--su-blu-tenue);font-weight:400;text-align:left;
+    font-size:12px;white-space:nowrap}
+
+  .somma{background:var(--carta);border:1px solid var(--bordo);border-radius:12px;
+    margin-top:16px;padding:6px 16px 14px;display:flex;flex-direction:column}
+  .somma .intestazione{order:-1;display:grid;grid-template-columns:1fr 150px 150px;
+    padding:9px 0 7px;border-bottom:1px solid var(--bordo-freddo)}
+  .somma .intestazione em{font-style:normal;text-align:right;font-size:11px;
+    text-transform:uppercase;letter-spacing:.04em;font-weight:700;color:var(--tenue)}
+  .somma .riga{display:grid;grid-template-columns:1fr 150px 150px;padding:9px 0;
+    font-size:14px;align-items:baseline;border-bottom:1px solid var(--bordo)}
+  .somma .riga span{color:var(--tenue)}
+  .somma .riga b{text-align:right;font-weight:650;font-variant-numeric:tabular-nums}
+  .somma .riga b.muto{color:var(--tenue);font-weight:400}
+  .somma .riga.totale{border-bottom:none;padding-top:12px;font-size:15px}
+  .somma .riga.totale span{color:var(--testo);font-weight:650}
+  .somma .riga.totale b{font-size:19px;letter-spacing:-.01em}
+  .note{margin-top:20px;font-size:13px;color:var(--tenue);line-height:1.65;
+    max-width:900px}
+  .note h2{font-size:11.5px;text-transform:uppercase;letter-spacing:.04em;
+    color:var(--testo);font-weight:700;margin:0 0 9px}
+  .note p{margin:0 0 9px}
+  .note strong{color:var(--testo);font-weight:650}
+
+/* IL PARAMETRO NUOVO DELLA RIUNIONE si vede che e' nuovo: e' la regola che
+   cambia a gennaio, non un campo come gli altri. */
+.campo.spicca label{color:var(--accento)}
+.campo.spicca input[type=number]{border-color:var(--accento);box-shadow:0 0 0 3px rgba(31,111,235,.10)}
+/* Sotto l'etichetta di riga, a che ritmo vanno oggi: un numero che senza
+   confronto non dice niente. */
+td.origine small{display:block;font-size:10.5px;color:var(--tenue);font-weight:400;
+  margin-top:2px;white-space:nowrap;font-variant-numeric:tabular-nums}
+
+/* Un tasso misurato su pochi casi non e' un tasso: si vede prima di usarlo. */
+td.origine small.fragile{color:#b03a2e}
+@media (prefers-color-scheme: dark){ td.origine small.fragile{color:#e8857a} }
+</style>
+</head>
+<body>
+<div class="foglio">
+  <h1>Simulatore: fatturato atteso e caricato</h1>
+  <p class="sotto">Tassi misurati su 2026-09-22 &rarr; 2026-12-21 (91 giorni), solo vendite
+     High Ticket telefoniche. Il caricato &egrave; quello che la vendita porta nel mese: acconto e rate dello stesso mese.</p>
+
+  <div class="tessere">
+    <div class="tessera"><div class="eti">Appuntamenti</div><div class="num" id="totApp">—</div><div class="pie">setter e advisor</div></div>
+    <div class="tessera"><div class="eti">Consulenze</div><div class="num" id="totCons">—</div><div class="pie">svolte, chi si presenta</div></div>
+    <div class="tessera"><div class="eti">Vendite</div><div class="num" id="totVend">—</div><div class="pie">nel mese</div></div>
+    <div class="tessera soldi"><div class="eti">Fatturato atteso</div><div class="num" id="totAtt">—</div><div class="pie">valore dei contratti</div></div>
+    <div class="tessera soldi"><div class="eti">Caricato</div><div class="num" id="totCar">—</div><div class="pie">incassato nel mese</div></div>
+  </div>
+
+  <div class="pannello">
+    <h2>Parametri del mese</h2>
+    <div class="globali">
+      <div class="campo"><label for="giorni">Giorni lavorativi <em>gennaio ne ha 19 feriali</em></label>
+        <input type="number" id="giorni" value="19" min="1" max="31" step="1"></div>
+      <div class="campo"><label for="altoRitmo">Setter pi&ugrave; bravi <em>appuntamenti al giorno</em></label>
+        <input type="number" id="altoRitmo" value="5" min="0" step="0.5"></div>
+      <div class="campo"><label for="bassoRitmo">Gli altri setter <em>appuntamenti al giorno</em></label>
+        <input type="number" id="bassoRitmo" value="3" min="0" step="0.5"></div>
+      <div class="campo spicca"><label for="advRitmo">Ogni advisor <em>fissati da s&eacute;, al giorno</em></label>
+        <input type="number" id="advRitmo" value="3" min="0" step="0.5"></div>
+      <div class="scenari">
+        <span class="eti">Conversione</span>
+        <button type="button" class="scen" data-conv="oggi" aria-pressed="true">di oggi</button>
+        <button type="button" class="scen" data-conv="15" aria-pressed="false">15%</button>
+        <button type="button" class="scen" data-conv="20" aria-pressed="false">20%</button>
+        <button type="button" class="scen" data-conv="25" aria-pressed="false">25%</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="tabellona">
+  <div class="scorri">
+  <table>
+    <thead>
+      <tr>
+        <th class="vuota" colspan="2"></th>
+        <th colspan="2">quante persone</th>
+        <th colspan="2">i tassi</th>
+        <th colspan="2">prezzi e cassa</th>
+        <th class="divisorio" colspan="5">quello che ne esce</th>
+      </tr>
+      <tr>
+        <th colspan="2">Squadra</th>
+        <th>a ritmo alto</th>
+        <th>a ritmo basso</th>
+        <th>show up %</th>
+        <th>conversione %</th>
+        <th>prezzo medio &euro;</th>
+        <th>subito in cassa &euro;</th>
+        <th class="divisorio">appunt.</th>
+        <th>consul.</th>
+        <th>vendite</th>
+        <th>atteso &euro;</th>
+        <th>caricato &euro;</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr class="prima">
+        <th scope="rowgroup" rowspan="3" class="nome">Sales Skills<small>2 setter</small></th>
+        <td class="origine">dai setter</td>
+        <td><input type="number" id="bravi0" value="1" min="0" step="1" aria-label="Sales Skills: setter a ritmo alto"></td>
+        <td><input type="number" id="meno0" value="1" min="0" step="1" aria-label="Sales Skills: setter a ritmo basso"></td>
+        <td><input type="number" id="show0" value="37.7" min="0" max="100" step="0.1" aria-label="Sales Skills: show up dei setter"></td>
+        <td><input type="number" id="conv0" value="15.4" min="0" max="100" step="0.1" aria-label="Sales Skills: conversione dai setter"></td>
+        <td><input type="number" id="ticket0" value="5728" min="0" step="50" aria-label="Sales Skills: prezzo medio dai setter"></td>
+        <td><input type="number" id="acconto0" value="4438" min="0" step="50" aria-label="Sales Skills: incasso subito dai setter"></td>
+        <td class="out divisorio" id="app0">—</td>
+        <td class="out" id="cons0">—</td>
+        <td class="out" id="vend0">—</td>
+        <td class="soldi" id="att0">—</td>
+        <td class="soldi" id="car0">—</td>
+      </tr>
+      <tr>
+        <td class="origine">fissati dagli advisor<small>oggi 0,89 al giorno &middot; tassi su 73 consulenze</small></td>
+        <td><input type="number" id="adv0" value="3" min="0" step="1" aria-label="Sales Skills: quanti advisor"></td>
+        <td class="niente">·</td>
+        <td><input type="number" id="aShow0" value="39.7" min="0" max="100" step="0.1" aria-label="Sales Skills: show up degli advisor"></td>
+        <td><input type="number" id="aConv0" value="12.3" min="0" max="100" step="0.1" aria-label="Sales Skills: conversione degli advisor"></td>
+        <td><input type="number" id="aTicket0" value="4350" min="0" step="50" aria-label="Sales Skills: prezzo medio degli advisor"></td>
+        <td><input type="number" id="aAcconto0" value="3133" min="0" step="50" aria-label="Sales Skills: incasso subito degli advisor"></td>
+        <td class="out divisorio" id="aApp0">—</td>
+        <td class="out" id="aCons0">—</td>
+        <td class="out" id="aVend0">—</td>
+        <td class="soldi" id="aAtt0">—</td>
+        <td class="soldi" id="aCar0">—</td>
+      </tr>
+      <tr class="sintesi">
+        <td class="origine">in tutto</td>
+        <td class="niente">·</td><td class="niente">·</td><td class="niente">·</td><td class="niente">·</td><td class="niente">·</td><td class="niente">·</td>
+        <td class="divisorio" id="tApp0">—</td>
+        <td id="tCons0">—</td>
+        <td id="tVend0">—</td>
+        <td id="tAtt0">—</td>
+        <td id="tCar0">—</td>
+      </tr>
+      <tr class="prima">
+        <th scope="rowgroup" rowspan="3" class="nome">MBE Marketing<small>4 setter</small></th>
+        <td class="origine">dai setter</td>
+        <td><input type="number" id="bravi1" value="2" min="0" step="1" aria-label="MBE Marketing: setter a ritmo alto"></td>
+        <td><input type="number" id="meno1" value="2" min="0" step="1" aria-label="MBE Marketing: setter a ritmo basso"></td>
+        <td><input type="number" id="show1" value="48.3" min="0" max="100" step="0.1" aria-label="MBE Marketing: show up dei setter"></td>
+        <td><input type="number" id="conv1" value="13.3" min="0" max="100" step="0.1" aria-label="MBE Marketing: conversione dai setter"></td>
+        <td><input type="number" id="ticket1" value="5183" min="0" step="50" aria-label="MBE Marketing: prezzo medio dai setter"></td>
+        <td><input type="number" id="acconto1" value="3802" min="0" step="50" aria-label="MBE Marketing: incasso subito dai setter"></td>
+        <td class="out divisorio" id="app1">—</td>
+        <td class="out" id="cons1">—</td>
+        <td class="out" id="vend1">—</td>
+        <td class="soldi" id="att1">—</td>
+        <td class="soldi" id="car1">—</td>
+      </tr>
+      <tr>
+        <td class="origine">fissati dagli advisor<small>oggi 1 al giorno &middot; tassi su 118 consulenze</small></td>
+        <td><input type="number" id="adv1" value="3" min="0" step="1" aria-label="MBE Marketing: quanti advisor"></td>
+        <td class="niente">·</td>
+        <td><input type="number" id="aShow1" value="52.4" min="0" max="100" step="0.1" aria-label="MBE Marketing: show up degli advisor"></td>
+        <td><input type="number" id="aConv1" value="19.5" min="0" max="100" step="0.1" aria-label="MBE Marketing: conversione degli advisor"></td>
+        <td><input type="number" id="aTicket1" value="5159" min="0" step="50" aria-label="MBE Marketing: prezzo medio degli advisor"></td>
+        <td><input type="number" id="aAcconto1" value="4035" min="0" step="50" aria-label="MBE Marketing: incasso subito degli advisor"></td>
+        <td class="out divisorio" id="aApp1">—</td>
+        <td class="out" id="aCons1">—</td>
+        <td class="out" id="aVend1">—</td>
+        <td class="soldi" id="aAtt1">—</td>
+        <td class="soldi" id="aCar1">—</td>
+      </tr>
+      <tr class="sintesi">
+        <td class="origine">in tutto</td>
+        <td class="niente">·</td><td class="niente">·</td><td class="niente">·</td><td class="niente">·</td><td class="niente">·</td><td class="niente">·</td>
+        <td class="divisorio" id="tApp1">—</td>
+        <td id="tCons1">—</td>
+        <td id="tVend1">—</td>
+        <td id="tAtt1">—</td>
+        <td id="tCar1">—</td>
+      </tr>
+      <tr class="prima">
+        <th scope="rowgroup" rowspan="3" class="nome">Diventa Coach<small>5 setter</small></th>
+        <td class="origine">dai setter</td>
+        <td><input type="number" id="bravi2" value="2" min="0" step="1" aria-label="Diventa Coach: setter a ritmo alto"></td>
+        <td><input type="number" id="meno2" value="3" min="0" step="1" aria-label="Diventa Coach: setter a ritmo basso"></td>
+        <td><input type="number" id="show2" value="36.9" min="0" max="100" step="0.1" aria-label="Diventa Coach: show up dei setter"></td>
+        <td><input type="number" id="conv2" value="13.5" min="0" max="100" step="0.1" aria-label="Diventa Coach: conversione dai setter"></td>
+        <td><input type="number" id="ticket2" value="5483" min="0" step="50" aria-label="Diventa Coach: prezzo medio dai setter"></td>
+        <td><input type="number" id="acconto2" value="3626" min="0" step="50" aria-label="Diventa Coach: incasso subito dai setter"></td>
+        <td class="out divisorio" id="app2">—</td>
+        <td class="out" id="cons2">—</td>
+        <td class="out" id="vend2">—</td>
+        <td class="soldi" id="att2">—</td>
+        <td class="soldi" id="car2">—</td>
+      </tr>
+      <tr>
+        <td class="origine">fissati dagli advisor<small class="fragile">oggi 0,31 al giorno &middot; tassi su 36 consulenze</small></td>
+        <td><input type="number" id="adv2" value="3" min="0" step="1" aria-label="Diventa Coach: quanti advisor"></td>
+        <td class="niente">·</td>
+        <td><input type="number" id="aShow2" value="62.1" min="0" max="100" step="0.1" aria-label="Diventa Coach: show up degli advisor"></td>
+        <td><input type="number" id="aConv2" value="52.8" min="0" max="100" step="0.1" aria-label="Diventa Coach: conversione degli advisor"></td>
+        <td><input type="number" id="aTicket2" value="4853" min="0" step="50" aria-label="Diventa Coach: prezzo medio degli advisor"></td>
+        <td><input type="number" id="aAcconto2" value="3053" min="0" step="50" aria-label="Diventa Coach: incasso subito degli advisor"></td>
+        <td class="out divisorio" id="aApp2">—</td>
+        <td class="out" id="aCons2">—</td>
+        <td class="out" id="aVend2">—</td>
+        <td class="soldi" id="aAtt2">—</td>
+        <td class="soldi" id="aCar2">—</td>
+      </tr>
+      <tr class="sintesi">
+        <td class="origine">in tutto</td>
+        <td class="niente">·</td><td class="niente">·</td><td class="niente">·</td><td class="niente">·</td><td class="niente">·</td><td class="niente">·</td>
+        <td class="divisorio" id="tApp2">—</td>
+        <td id="tCons2">—</td>
+        <td id="tVend2">—</td>
+        <td id="tAtt2">—</td>
+        <td id="tCar2">—</td>
+      </tr>
+      <tr class="prima">
+        <th scope="rowgroup" rowspan="3" class="nome">REM<small>3 setter</small></th>
+        <td class="origine">dai setter</td>
+        <td><input type="number" id="bravi3" value="1" min="0" step="1" aria-label="REM: setter a ritmo alto"></td>
+        <td><input type="number" id="meno3" value="2" min="0" step="1" aria-label="REM: setter a ritmo basso"></td>
+        <td><input type="number" id="show3" value="43.6" min="0" max="100" step="0.1" aria-label="REM: show up dei setter"></td>
+        <td><input type="number" id="conv3" value="14.8" min="0" max="100" step="0.1" aria-label="REM: conversione dai setter"></td>
+        <td><input type="number" id="ticket3" value="5387" min="0" step="50" aria-label="REM: prezzo medio dai setter"></td>
+        <td><input type="number" id="acconto3" value="3950" min="0" step="50" aria-label="REM: incasso subito dai setter"></td>
+        <td class="out divisorio" id="app3">—</td>
+        <td class="out" id="cons3">—</td>
+        <td class="out" id="vend3">—</td>
+        <td class="soldi" id="att3">—</td>
+        <td class="soldi" id="car3">—</td>
+      </tr>
+      <tr>
+        <td class="origine">fissati dagli advisor<small class="fragile">oggi 0,41 al giorno &middot; tassi su 55 consulenze</small></td>
+        <td><input type="number" id="adv3" value="3" min="0" step="1" aria-label="REM: quanti advisor"></td>
+        <td class="niente">·</td>
+        <td><input type="number" id="aShow3" value="55.6" min="0" max="100" step="0.1" aria-label="REM: show up degli advisor"></td>
+        <td><input type="number" id="aConv3" value="25.5" min="0" max="100" step="0.1" aria-label="REM: conversione degli advisor"></td>
+        <td><input type="number" id="aTicket3" value="6414" min="0" step="50" aria-label="REM: prezzo medio degli advisor"></td>
+        <td><input type="number" id="aAcconto3" value="4726" min="0" step="50" aria-label="REM: incasso subito degli advisor"></td>
+        <td class="out divisorio" id="aApp3">—</td>
+        <td class="out" id="aCons3">—</td>
+        <td class="out" id="aVend3">—</td>
+        <td class="soldi" id="aAtt3">—</td>
+        <td class="soldi" id="aCar3">—</td>
+      </tr>
+      <tr class="sintesi">
+        <td class="origine">in tutto</td>
+        <td class="niente">·</td><td class="niente">·</td><td class="niente">·</td><td class="niente">·</td><td class="niente">·</td><td class="niente">·</td>
+        <td class="divisorio" id="tApp3">—</td>
+        <td id="tCons3">—</td>
+        <td id="tVend3">—</td>
+        <td id="tAtt3">—</td>
+        <td id="tCar3">—</td>
+      </tr>
+      <tr class="prima">
+        <th scope="rowgroup" rowspan="3" class="nome">MBE Management<small>nessun setter: gli appuntamenti glieli fissano setter di altre squadre</small></th>
+        <td class="origine">dai setter</td>
+        <td><input type="number" id="bravi4" value="0" min="0" step="1" aria-label="MBE Management: setter a ritmo alto"></td>
+        <td><input type="number" id="meno4" value="0" min="0" step="1" aria-label="MBE Management: setter a ritmo basso"></td>
+        <td><input type="number" id="show4" value="0" min="0" max="100" step="0.1" aria-label="MBE Management: show up dei setter"></td>
+        <td><input type="number" id="conv4" value="0" min="0" max="100" step="0.1" aria-label="MBE Management: conversione dai setter"></td>
+        <td><input type="number" id="ticket4" value="0" min="0" step="50" aria-label="MBE Management: prezzo medio dai setter"></td>
+        <td><input type="number" id="acconto4" value="0" min="0" step="50" aria-label="MBE Management: incasso subito dai setter"></td>
+        <td class="out divisorio" id="app4">—</td>
+        <td class="out" id="cons4">—</td>
+        <td class="out" id="vend4">—</td>
+        <td class="soldi" id="att4">—</td>
+        <td class="soldi" id="car4">—</td>
+      </tr>
+      <tr>
+        <td class="origine">fissati dagli advisor<small class="fragile">oggi 0,32 al giorno &middot; tassi su 9 consulenze</small></td>
+        <td><input type="number" id="adv4" value="1" min="0" step="1" aria-label="MBE Management: quanti advisor"></td>
+        <td class="niente">·</td>
+        <td><input type="number" id="aShow4" value="34.6" min="0" max="100" step="0.1" aria-label="MBE Management: show up degli advisor"></td>
+        <td><input type="number" id="aConv4" value="22.2" min="0" max="100" step="0.1" aria-label="MBE Management: conversione degli advisor"></td>
+        <td><input type="number" id="aTicket4" value="10251" min="0" step="50" aria-label="MBE Management: prezzo medio degli advisor"></td>
+        <td><input type="number" id="aAcconto4" value="6001" min="0" step="50" aria-label="MBE Management: incasso subito degli advisor"></td>
+        <td class="out divisorio" id="aApp4">—</td>
+        <td class="out" id="aCons4">—</td>
+        <td class="out" id="aVend4">—</td>
+        <td class="soldi" id="aAtt4">—</td>
+        <td class="soldi" id="aCar4">—</td>
+      </tr>
+      <tr class="sintesi">
+        <td class="origine">in tutto</td>
+        <td class="niente">·</td><td class="niente">·</td><td class="niente">·</td><td class="niente">·</td><td class="niente">·</td><td class="niente">·</td>
+        <td class="divisorio" id="tApp4">—</td>
+        <td id="tCons4">—</td>
+        <td id="tVend4">—</td>
+        <td id="tAtt4">—</td>
+        <td id="tCar4">—</td>
+      </tr>
+    </tbody>
+    <tfoot>
+      <tr>
+        <th colspan="2">Il mese, in tutto</th>
+        <td class="vuota" colspan="6">tutte le squadre commerciali, ICMD esclusa</td>
+        <td class="divisorio" id="fApp">—</td>
+        <td id="fCons">—</td>
+        <td id="fVend">—</td>
+        <td id="fAtt">—</td>
+        <td id="fCar">—</td>
+      </tr>
+    </tfoot>
+  </table>
+  </div>
+  </div>
+
+  <div class="note">
+    <h2>Come leggerla</h2>
+    <p><strong>Ogni squadra ha due catene e una somma.</strong> <em>Dai setter</em>: appuntamenti =
+       (setter a ritmo alto &times; 5 + gli altri &times; 3) &times; giorni. <em>Fissati dagli advisor</em>: la regola
+       nuova, appuntamenti = advisor &times; 3 &times; giorni. Poi tutte e due allo stesso modo: consulenze =
+       appuntamenti &times; show up, vendite = consulenze &times; conversione.</p>
+    <p><strong>I tassi delle due catene sono diversi, e vanno tenuti separati.</strong> Un appuntamento che
+       l'advisor si prende da solo non si presenta n&eacute; converte come quello che gli passa un setter: i numeri
+       proposti sono quelli misurati, catena per catena.</p>
+    <p><strong>Tre al giorno &egrave; un salto, non un ritocco.</strong> Sotto a ogni squadra c'&egrave; a che ritmo i suoi
+       advisor si fissano appuntamenti oggi: tra lo 0,3 e l'1 al giorno. Tre vuol dire da tre a dieci volte
+       tanto, e la proiezione vale solo se quel ritmo si tiene davvero, tutti i giorni.</p>
+    <p><strong>Attenzione ai tassi misurati su pochi casi</strong> (in rosso sotto il nome della catena). La
+       conversione degli advisor di Diventa Coach &egrave; il 52,8%, ma su 36 consulenze soltanto: sono gli
+       appuntamenti che oggi un advisor sceglie di prendersi, i pi&ugrave; caldi che ha. Moltiplicarne il numero per
+       dieci non tiene quel tasso — i lead che si chiamano per arrivare a tre al giorno sono pi&ugrave; freddi.
+       Su quella riga la proiezione a conversione di oggi va letta come un tetto, non come una previsione;
+       gli scenari al 15, 20 e 25% danno una lettura pi&ugrave; prudente.</p>
+    <p><strong>Solo High Ticket, solo telefonica.</strong> Fuori i biglietti ICMD e le vendite da evento. Senza
+       questo filtro entravano 228 biglietti da 330 euro medi venduti senza consulenza, e la conversione
+       saliva a percentuali impossibili.</p>
+    <p><strong>Il caricato &egrave; quello che il mese porta nel mese:</strong> l'acconto della vendita pi&ugrave; le rate che
+       quella stessa vendita paga prima che il mese finisca. Le rate di contratti firmati mesi fa arrivano
+       comunque e non dipendono da quanti appuntamenti si fissano: stanno fuori.</p>
+    <p><strong>Lo show up si misura sugli esiti</strong> — svolte su svolte pi&ugrave; no show — non sugli appuntamenti
+       presi: quelli presi a fine mese un esito non ce l'hanno ancora.</p>
+  </div>
+</div>
+
+<script>
+const N = 5;
+const DATI = [{"conv":15.4,"aConv":12.3},{"conv":13.3,"aConv":19.5},{"conv":13.5,"aConv":52.8},{"conv":14.8,"aConv":25.5},{"conv":0,"aConv":22.2}];
+const $ = (id) => document.getElementById(id);
+const euro = (v) => Math.round(v).toLocaleString("it-IT");
+const dec = (v) => v.toFixed(1).replace(".", ",");
+const num = (id) => { const v = parseFloat($(id).value); return Number.isFinite(v) ? v : 0; };
+
+function conta() {
+  const giorni = num("giorni"), alto = num("altoRitmo"), basso = num("bassoRitmo"), ritmoAdv = num("advRitmo");
+  let fApp = 0, fCons = 0, fVend = 0, fAtt = 0, fCar = 0;
+
+  for (let i = 0; i < N; i++) {
+    // 1. La catena dei setter.
+    const app = (num("bravi" + i) * alto + num("meno" + i) * basso) * giorni;
+    const cons = app * num("show" + i) / 100;
+    const vend = cons * num("conv" + i) / 100;
+    const att = vend * num("ticket" + i);
+    const car = vend * num("acconto" + i);
+    $("app" + i).textContent = euro(app);
+    $("cons" + i).textContent = euro(cons);
+    $("vend" + i).textContent = dec(vend);
+    $("att" + i).textContent = euro(att);
+    $("car" + i).textContent = euro(car);
+
+    // 2. La catena degli advisor: stessa aritmetica, tassi suoi.
+    const aApp = num("adv" + i) * ritmoAdv * giorni;
+    const aCons = aApp * num("aShow" + i) / 100;
+    const aVend = aCons * num("aConv" + i) / 100;
+    const aAtt = aVend * num("aTicket" + i);
+    const aCar = aVend * num("aAcconto" + i);
+    $("aApp" + i).textContent = euro(aApp);
+    $("aCons" + i).textContent = euro(aCons);
+    $("aVend" + i).textContent = dec(aVend);
+    $("aAtt" + i).textContent = euro(aAtt);
+    $("aCar" + i).textContent = euro(aCar);
+
+    // 3. Il conto della squadra.
+    $("tApp" + i).textContent = euro(app + aApp);
+    $("tCons" + i).textContent = euro(cons + aCons);
+    $("tVend" + i).textContent = dec(vend + aVend);
+    $("tAtt" + i).textContent = euro(att + aAtt);
+    $("tCar" + i).textContent = euro(car + aCar);
+
+    fApp += app + aApp; fCons += cons + aCons; fVend += vend + aVend;
+    fAtt += att + aAtt; fCar += car + aCar;
+  }
+
+  $("fApp").textContent = euro(fApp);
+  $("fCons").textContent = euro(fCons);
+  $("fVend").textContent = dec(fVend);
+  $("fAtt").textContent = euro(fAtt);
+  $("fCar").textContent = euro(fCar);
+  $("totApp").textContent = euro(fApp);
+  $("totCons").textContent = euro(fCons);
+  $("totVend").textContent = euro(fVend);
+  $("totAtt").textContent = euro(fAtt) + " €";
+  $("totCar").textContent = euro(fCar) + " €";
+}
+
+const bottoni = document.querySelectorAll("button[data-conv]");
+const spegniTutti = () => bottoni.forEach((x) => x.setAttribute("aria-pressed", "false"));
+
+// Uno scenario muove tutte e due le catene: una conversione al 20% che valesse
+// solo per i setter direbbe meta' della verita'.
+bottoni.forEach((b) => {
+  b.addEventListener("click", () => {
+    const quale = b.dataset.conv;
+    for (let i = 0; i < N; i++) {
+      $("conv" + i).value = quale === "oggi" ? DATI[i].conv : Number(quale);
+      $("aConv" + i).value = quale === "oggi" ? DATI[i].aConv : Number(quale);
+    }
+    spegniTutti();
+    b.setAttribute("aria-pressed", "true");
+    conta();
+  });
+});
+
+document.addEventListener("input", (e) => {
+  const id = e.target.id || "";
+  if (id.startsWith("conv") || id.startsWith("aConv")) spegniTutti();
+  conta();
+});
+
+conta();
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

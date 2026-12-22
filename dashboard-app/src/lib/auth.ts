@@ -23,8 +23,13 @@ export const AUTH_COOKIE = "dashboard_auth";
 
 /** Le password che aprono una pagina sola, e quale. */
 const LIVELLI_RIDOTTI = {
-  advisor: { variabile: "ADVISOR_DASHBOARD_PASSWORD", pagina: "/pubblico/advisor" },
-  setter: { variabile: "SETTER_DASHBOARD_PASSWORD", pagina: "/pubblico/setter" }
+  advisor: { variabile: "ADVISOR_DASHBOARD_PASSWORD", pagina: "/pubblico/advisor", apiRidotte: true },
+  setter: { variabile: "SETTER_DASHBOARD_PASSWORD", pagina: "/pubblico/setter", apiRidotte: true },
+  // IL SIMULATORE DI GENNAIO. E' il livello piu' stretto dei tre: la pagina non
+  // chiede niente a nessuna rotta - i numeri sono dentro il file - quindi
+  // questa password non apre nessuna API, nemmeno in lettura. Chi entra vede
+  // quello che vede, e basta.
+  simulatore: { variabile: "SIMULATORE_PASSWORD", pagina: "/simulatore.html", apiRidotte: false }
 } as const;
 
 export type LivelloRidotto = keyof typeof LIVELLI_RIDOTTI;
@@ -39,6 +44,20 @@ export function configuredPassword() {
 /** L'unica pagina che apre un livello ridotto. */
 export function paginaDelLivello(livello: LivelloRidotto) {
   return LIVELLI_RIDOTTI[livello].pagina;
+}
+
+/**
+ * Se quel livello puo' anche chiamare le rotte di sola lettura.
+ *
+ * NON E' UNA FORMALITA'. L'elenco API_RIDOTTE nel middleware era aperto a
+ * qualunque livello ridotto: aggiungendo il simulatore, quella password si e'
+ * trovata in mano anche hubspot-data, hubspot-deals e obiettivi - misurato in
+ * locale il 22 dicembre 2026, rispondevano 400 per parametri mancanti, non 403.
+ * Una pagina che non chiede niente a nessuno non deve poter chiedere niente a
+ * nessuno: chi aggiunge un livello dichiara qui se gli servono i dati.
+ */
+export function apreLeApiRidotte(livello: LivelloRidotto) {
+  return LIVELLI_RIDOTTI[livello].apiRidotte;
 }
 
 /** In locale senza password si entra liberamente; online, senza password, resta tutto chiuso. */
