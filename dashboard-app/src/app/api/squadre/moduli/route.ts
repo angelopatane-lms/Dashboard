@@ -1,5 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { guessCategoria } from "@/lib/campaignCategory";
+import {
+  hs,
+  tuttiIModuli,
+  scordaLElenco,
+  type Campo,
+  type Modulo
+} from "@/lib/squadre/moduli";
 
 /**
  * I MODULI DI UN PERIMETRO: elenco, creazione, modifica, archiviazione.
@@ -55,64 +62,9 @@ const CONSENSO = {
   privacyText: ""
 };
 
-type Campo = {
-  objectTypeId: string;
-  name: string;
-  label: string;
-  required: boolean;
-  hidden: boolean;
-  fieldType: string;
-  defaultValue?: string;
-  validation?: unknown;
-};
-
-type Modulo = {
-  id: string;
-  name: string;
-  createdAt?: string;
-  updatedAt?: string;
-  fieldGroups?: Array<{ fields?: Campo[] }>;
-  configuration?: Record<string, unknown> & {
-    postSubmitAction?: { type: string; value?: string };
-  };
-  displayOptions?: Record<string, unknown> & { submitButtonText?: string };
-};
-
 function autorizzato(req: NextRequest): boolean {
   const atteso = process.env.SQUADRE_SECRET;
   return Boolean(atteso) && req.headers.get("authorization") === `Bearer ${atteso}`;
-}
-
-async function hs<T>(metodo: string, percorso: string, corpo?: unknown): Promise<T> {
-  const token = process.env.HUBSPOT_PRIVATE_APP_TOKEN;
-  if (!token) throw new Error("HUBSPOT_PRIVATE_APP_TOKEN non impostata");
-  // UN 403 SUBITO DOPO UN AMBITO NUOVO NON E' UN NO. HubSpot impiega un minuto
-  // a propagarlo e nel frattempo risponde a macchia: misurato il 21 dicembre
-  // 2026, un giro su due. Si riprova due volte prima di arrendersi.
-  for (let tentativo = 0; ; tentativo++) {
-    const r = await fetch(`${HUBSPOT}${percorso}`, {
-      method: metodo,
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      cache: "no-store",
-      body: corpo === undefined ? undefined : JSON.stringify(corpo)
-    });
-    if (r.ok) {
-      const testo = await r.text();
-      return (testo ? JSON.parse(testo) : {}) as T;
-    }
-    if ((r.status === 403 || r.status === 429) && tentativo < 2) {
-      await new Promise((ok) => setTimeout(ok, 2000 * (tentativo + 1)));
-      continue;
-    }
-    const dettaglio = await r.text();
-    let messaggio = dettaglio.slice(0, 200);
-    try {
-      messaggio = (JSON.parse(dettaglio) as { message?: string }).message ?? messaggio;
-    } catch {
-      /* il corpo non era JSON: tiene il testo grezzo */
-    }
-    throw new Error(`HubSpot ${r.status} su ${percorso}: ${messaggio}`);
-  }
 }
 
 /** Il prefisso chiesto, ripulito. Sotto i quattro caratteri non e' un perimetro. */
@@ -139,50 +91,11 @@ function nomeCompleto(prefisso: string, richiesto: string): string {
 }
 
 /**
- * L'ELENCO COSTA 13 SECONDI, e non per colpa nostra: l'API dei moduli non
- * sa filtrare per nome, quindi per trovare i due del fornitore bisogna
- * scorrere tutti i 1.192 del portale, cento per pagina. Misurato il 21
- * dicembre 2026, due giri di seguito: 13,1 e 13,2 secondi.
+ * QUANTI SI SONO ISCRITTI CON QUESTO MODULO, da sempre.
  *
- * Tenerlo in memoria per qualche minuto non e' un rischio di dati vecchi,
- * perche' chi scrive lo butta via subito: dopo una creazione o
- * un'archiviazione il giro successivo torna a leggere HubSpot davvero.
- */
-let CACHE: { quando: number; moduli: Modulo[] } | null = null;
-const CACHE_MS = 5 * 60 * 1000;
-
-function scordaLElenco() {
-  CACHE = null;
-}
-
-async function tuttiIModuli(): Promise<Modulo[]> {
-  if (CACHE && Date.now() - CACHE.quando < CACHE_MS) return CACHE.moduli;
-  const freschi = await leggiTuttiIModuli();
-  CACHE = { quando: Date.now(), moduli: freschi };
-  return freschi;
-}
-
-async function leggiTuttiIModuli(): Promise<Modulo[]> {
-  const out: Modulo[] = [];
-  let after: string | undefined;
-  for (let pagina = 0; pagina < 30; pagina++) {
-    const d = await hs<{ results?: Modulo[]; paging?: { next?: { after?: string } } }>(
-      "GET",
-      `/marketing/v3/forms?limit=100${after ? `&after=${encodeURIComponent(after)}` : ""}`
-    );
-    out.push(...(d.results ?? []));
-    after = d.paging?.next?.after;
-    if (!after) break;
-  }
-  return out;
-}
-
-/**
- * QUANTI SI SONO ISCRITTI CON QUESTO MODULO.
- *
- * Serve a sapere se il nome si puo' ancora cambiare: finche' non ha raccolto
- * nessuno non c'e' niente da migrare, e rinominare e' gratis. Si legge una
- * pagina sola da 50: oltre non conta piu' quanti sono, conta che ce ne sono.
+ * Una pagina sola da 50: oltre non conta piu' quanti sono, conta che ce ne
+ * sono. Il conteggio per periodo, quello che riempie la colonna Volume, sta
+ * nella libreria comune ed e' un'altra cosa.
  */
 async function iscrittiDi(id: string): Promise<{ quanti: number; troncato: boolean }> {
   try {
@@ -193,7 +106,6 @@ async function iscrittiDi(id: string): Promise<{ quanti: number; troncato: boole
     const quanti = (d.results ?? []).length;
     return { quanti, troncato: quanti >= 50 };
   } catch (e) {
-    // Un modulo appena nato puo' non avere ancora la sua casella degli invii.
     console.error("[squadre/moduli] iscritti", e instanceof Error ? e.message : String(e));
     return { quanti: 0, troncato: false };
   }

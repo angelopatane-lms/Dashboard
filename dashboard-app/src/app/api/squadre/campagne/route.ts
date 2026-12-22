@@ -8,6 +8,7 @@ import { costruisciQueryTrattative } from "@/lib/queryTrattative";
 import { leggiSpesaAds } from "@/lib/spesaAds";
 import { BOOM } from "@/lib/squadre/boom";
 import { estremiRoma, sfoglia } from "@/lib/report/giornaliero";
+import { moduliDelPerimetro, compilazioniNelPeriodo } from "@/lib/squadre/moduli";
 
 /**
  * I NUMERI DI UN SOLO GRUPPO DI CAMPAGNE, per chi sta fuori.
@@ -39,6 +40,12 @@ export const maxDuration = 60;
 
 export type RigaCampagnaEsterna = {
   campagna: string;
+  /**
+   * Quante volte il modulo di quella campagna e' stato compilato nel periodo.
+   * Non le persone: le compilazioni. `null` quando la campagna non ha un
+   * modulo nostro, cosi' "zero compilazioni" non si confonde con "non lo so".
+   */
+  volume: number | null;
   /** Persone distinte che hanno convertito sulla campagna nel periodo. */
   lead_generati: number;
   /** Persone la cui PRIMA conversione in assoluto cade nel periodo. */
@@ -204,6 +211,7 @@ export async function GET(req: NextRequest) {
         righe.get(campagna) ??
         ({
           campagna,
+          volume: null,
           lead_generati: 0,
           lead_unici: 0,
           chiamate: 0,
@@ -252,6 +260,39 @@ export async function GET(req: NextRequest) {
       g.chiusure = v.chiusure;
       g.importo = v.importo;
       g.storni = v.storni;
+    }
+
+    /*
+     * IL VOLUME: LE COMPILAZIONI DEI MODULI.
+     *
+     * Il nome del modulo e' il nome della campagna - e' tutta l'attribuzione
+     * che abbiamo - quindi ogni modulo del perimetro riempie la riga che si
+     * chiama come lui. Dal 22 dicembre 2026 questa e' l'unica fonte: il
+     * fornitore raccoglie solo con i nostri moduli, non con quelli di Meta,
+     * quindi non manca niente all'appello.
+     *
+     * Si contano anche i moduli che non hanno ancora portato un lead: una
+     * campagna con dieci compilazioni e zero contatti nuovi e' un'
+     * informazione, non una riga da nascondere.
+     */
+    try {
+      const finestra = { da: estremiRoma(da).da, a: estremiRoma(a).a };
+      const moduli = await moduliDelPerimetro(prefisso);
+      const conti = await Promise.all(
+        moduli.map(async (m) => ({
+          nome: (m.name ?? "").toLowerCase(),
+          ...(await compilazioniNelPeriodo(m.id, finestra.da, finestra.a))
+        }))
+      );
+      for (const c of conti) {
+        if (!c.nome) continue;
+        const g = riga(c.nome);
+        g.volume = (g.volume ?? 0) + c.quante;
+      }
+    } catch (e) {
+      // Il Volume e' un di piu': se HubSpot non risponde, la tabella esce
+      // lo stesso e quella colonna resta un trattino.
+      console.error("[squadre/campagne] volume", e instanceof Error ? e.message : String(e));
     }
 
     return NextResponse.json(
