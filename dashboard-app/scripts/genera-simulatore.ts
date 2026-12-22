@@ -27,28 +27,49 @@ const css = fs.readFileSync("scripts/simulatore.css", "utf8");
 const VIA = ["Giusy Pucci"];  // Advisor ICMD dal 1 gennaio 2027
 const SOGLIA = 2;             // appuntamenti al giorno: sopra, ritmo alto
 
+/*
+ * CI SONO TUTTE, ANCHE QUELLE SENZA SETTER PROPRI.
+ *
+ * MBE Management non ha setter: i suoi appuntamenti glieli fissano setter di
+ * altre squadre. La prima versione la lasciava fuori - il generatore scartava
+ * chi non aveva nessuno da far ritmare - ma una squadra che vende non sparisce
+ * dalla proiezione solo perche' il modello non sa da dove le arrivano gli
+ * appuntamenti: sparirebbero i suoi soldi dal totale del mese.
+ *
+ * Per lei la riga dei setter resta a zero, e TUTTE le sue vendite stanno nella
+ * seconda riga: li' dentro ci sono anche quelle procurate da setter altrui,
+ * che non e' esattamente "l'advisor da solo", ma e' l'unica riga che non
+ * dipende da un organico che quella squadra non ha.
+ */
 const squadre = m.squadre
   .map((s: any) => {
     const suoi = m.setter.filter((x: any) => x.squadra === s.nome && !VIA.includes(x.nome));
-    const senza = s.vendite - s.venditeDaSetter;
+    const haSetter = suoi.length > 0;
+    // Senza setter propri, la catena non esiste: tutto va nella seconda riga.
+    const senza = haSetter ? s.vendite - s.venditeDaSetter : s.vendite;
+    const attesoSenza = haSetter ? s.atteso - s.attesoDaSetter : s.atteso;
+    const cassaSenza = haSetter
+      ? s.cassaChiusure - s.accontoSetter * s.venditeDaSetter
+      : s.cassaChiusure;
     return {
+      haSetter,
       nome: s.nome,
       bravi: suoi.filter((x: any) => x.alGiorno >= SOGLIA).length,
       meno: suoi.filter((x: any) => x.alGiorno < SOGLIA).length,
-      showUp: +(s.showUp * 100).toFixed(1),
-      conv: +(s.conversioneSetter * 100).toFixed(1),
-      ticket: s.ticketSetter,
-      acconto: s.accontoSetter,
+      showUp: haSetter ? +(s.showUp * 100).toFixed(1) : 0,
+      conv: haSetter ? +(s.conversioneSetter * 100).toFixed(1) : 0,
+      ticket: haSetter ? s.ticketSetter : 0,
+      acconto: haSetter ? s.accontoSetter : 0,
       rate: Math.round((s.cassaRate / m.finestra.giorni) * 31),
       // Quello che l'advisor si procura da solo, al ritmo misurato.
       autoVendite: +((senza / m.finestra.giorni) * 31).toFixed(1),
-      autoTicket: senza > 0 ? Math.round((s.atteso - s.attesoDaSetter) / senza) : 0,
-      autoAcconto: senza > 0
-        ? Math.round((s.cassaChiusure - s.accontoSetter * s.venditeDaSetter) / senza) : 0,
-      chi: suoi.map((x: any) => `${x.nome} ${x.alGiorno}`).join(" · ")
+      autoTicket: senza > 0 ? Math.round(attesoSenza / senza) : 0,
+      autoAcconto: senza > 0 ? Math.round(cassaSenza / senza) : 0,
+      chi: haSetter
+        ? suoi.map((x: any) => `${x.nome} ${x.alGiorno}`).join(" · ")
+        : "nessun setter: gli appuntamenti glieli fissano setter di altre squadre"
     };
-  })
-  .filter((s: any) => s.bravi + s.meno > 0);
+  });
 
 const vuota = '<td class="niente">·</td>';
 
@@ -70,7 +91,7 @@ const righe = squadre.map((s: any, i: number) => `
         <td class="soldi" id="car${i}">—</td>
       </tr>
       <tr>
-        <td class="origine">l'advisor da solo</td>
+        <td class="origine">${s.haSetter ? "l&rsquo;advisor da solo" : "senza setter propri"}</td>
         ${vuota}${vuota}${vuota}${vuota}
         <td><input type="number" id="aTicket${i}" value="${s.autoTicket}" min="0" step="50" aria-label="${s.nome}: prezzo medio senza setter"></td>
         <td><input type="number" id="aAcconto${i}" value="${s.autoAcconto}" min="0" step="50" aria-label="${s.nome}: acconto medio senza setter"></td>
@@ -167,7 +188,7 @@ ${css}</style>
     <tfoot>
       <tr>
         <th colspan="2">Il mese, in tutto</th>
-        <td class="vuota" colspan="7">le quattro squadre con setter propri</td>
+        <td class="vuota" colspan="7">tutte le squadre commerciali, ICMD esclusa</td>
         <td class="divisorio" id="fApp">—</td>
         <td id="fCons">—</td>
         <td id="fVend">—</td>
@@ -187,6 +208,10 @@ ${css}</style>
        <em>L'advisor da solo</em> sono gli appuntamenti che l'advisor prende per s&eacute;, senza un setter
        dietro: non si muovono cambiando il ritmo, e infatti l&igrave; le vendite al mese si scrivono a mano.
        <em>In tutto</em> somma le due, e aggiunge le rate.</p>
+    <p><strong>MBE Management non ha setter propri:</strong> i suoi appuntamenti glieli fissano setter di
+       altre squadre. Per lei la prima riga resta a zero e tutte le vendite stanno nella seconda, che
+       quindi comprende anche quelle procurate da altri. Se un domani le danno un setter, bastera&rsquo;
+       scriverlo nella prima riga e la catena si accende.</p>
     <p><strong>Pi&ugrave; della met&agrave; delle vendite telefoniche non passa dai setter</strong> — 117 su 211 nella
        finestra misurata. &Egrave; il motivo per cui la seconda riga esiste: senza, il mese sembrerebbe molto
        pi&ugrave; povero di com'&egrave;.</p>
