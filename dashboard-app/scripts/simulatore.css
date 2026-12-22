@@ -139,3 +139,16 @@
     color:var(--testo);font-weight:700;margin:0 0 9px}
   .note p{margin:0 0 9px}
   .note strong{color:var(--testo);font-weight:650}
+
+/* IL PARAMETRO NUOVO DELLA RIUNIONE si vede che e' nuovo: e' la regola che
+   cambia a gennaio, non un campo come gli altri. */
+.campo.spicca label{color:var(--accento)}
+.campo.spicca input[type=number]{border-color:var(--accento);box-shadow:0 0 0 3px rgba(31,111,235,.10)}
+/* Sotto l'etichetta di riga, a che ritmo vanno oggi: un numero che senza
+   confronto non dice niente. */
+td.origine small{display:block;font-size:10.5px;color:var(--tenue);font-weight:400;
+  margin-top:2px;white-space:nowrap;font-variant-numeric:tabular-nums}
+
+/* Un tasso misurato su pochi casi non e' un tasso: si vede prima di usarlo. */
+td.origine small.fragile{color:#b03a2e}
+@media (prefers-color-scheme: dark){ td.origine small.fragile{color:#e8857a} }

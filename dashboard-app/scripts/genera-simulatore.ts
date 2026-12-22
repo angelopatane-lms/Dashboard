@@ -1,24 +1,27 @@
 /*
  * GENERA LA PAGINA DEL SIMULATORE dai tassi misurati.
  *
- * I numeri di partenza non si scrivono a mano nella pagina: li scrive questo
- * generatore leggendo scripts/_tassi-misurati.json. Cosi' quando i tassi si
- * rimisurano - altra finestra, altro mese - basta rilanciare tassi-per-squadra
- * e poi questo, e la pagina riparte dai numeri nuovi senza che nessuno debba
- * ricopiare una percentuale.
+ * I numeri di partenza non si scrivono a mano: li scrive questo generatore
+ * leggendo scripts/_tassi-misurati.json. Rimisurati i tassi, basta rilanciarlo
+ * e la pagina riparte dai numeri nuovi senza ricopiare una percentuale.
  *
- * TRE RIGHE PER SQUADRA, UNA TABELLA SOLA. Le vendite telefoniche hanno due
- * origini - l'appuntamento che fissa un setter e quello che l'advisor si
- * procura da solo - e per un po' erano due tabelle separate, perche' hanno
- * leve diverse: la prima si governa con ritmo, show up e conversione, la
- * seconda e' un numero di vendite e basta. Ma chi legge vuole una squadra,
- * non una meccanica: separarle voleva dire tenere mezza pagina di distanza fra
- * due numeri che vanno sommati. Adesso ogni squadra ha la riga dei setter,
- * quella dell'advisor e una terza che chiude il conto con dentro anche le rate.
+ * DUE CATENE, NON UNA SOLA PIU' UN BLOCCO FERMO.
+ * La riunione di gennaio 2027 chiede tre appuntamenti al giorno a ogni advisor,
+ * oltre ai cinque e tre dei setter. Prima la parte degli advisor era un numero
+ * di vendite misurato e immobile; adesso e' una catena come l'altra - persone,
+ * ritmo, show up, conversione - perche' e' diventata una leva che si governa.
+ * Le due catene hanno tassi diversi e vanno tenute separate: un appuntamento
+ * che l'advisor si prende da solo non si presenta ne' converte come quello che
+ * gli passa un setter.
  *
- * LO STILE STA IN scripts/simulatore.css, ed e' quello delle pagine squadre:
- * stesso blu notte, stesse intestazioni. Due pagine che parlano degli stessi
- * numeri devono sembrare la stessa pagina.
+ * SOLO HIGH TICKET, SOLO TELEFONICA. Fuori i biglietti ICMD e le vendite da
+ * evento: hanno conti loro e non nascono da appuntamenti fissati al telefono.
+ *
+ * NIENTE RATE DI VENDITE VECCHIE. Il caricato qui dentro e' quello che la
+ * vendita del mese porta nel mese: l'acconto, piu' le rate che la stessa
+ * vendita paga prima che il mese finisca.
+ *
+ * LO STILE STA IN scripts/simulatore.css, ed e' quello delle pagine squadre.
  */
 import fs from "fs";
 
@@ -27,30 +30,11 @@ const css = fs.readFileSync("scripts/simulatore.css", "utf8");
 const VIA = ["Giusy Pucci"];  // Advisor ICMD dal 1 gennaio 2027
 const SOGLIA = 2;             // appuntamenti al giorno: sopra, ritmo alto
 
-/*
- * CI SONO TUTTE, ANCHE QUELLE SENZA SETTER PROPRI.
- *
- * MBE Management non ha setter: i suoi appuntamenti glieli fissano setter di
- * altre squadre. La prima versione la lasciava fuori - il generatore scartava
- * chi non aveva nessuno da far ritmare - ma una squadra che vende non sparisce
- * dalla proiezione solo perche' il modello non sa da dove le arrivano gli
- * appuntamenti: sparirebbero i suoi soldi dal totale del mese.
- *
- * Per lei la riga dei setter resta a zero, e TUTTE le sue vendite stanno nella
- * seconda riga: li' dentro ci sono anche quelle procurate da setter altrui,
- * che non e' esattamente "l'advisor da solo", ma e' l'unica riga che non
- * dipende da un organico che quella squadra non ha.
- */
 const squadre = m.squadre
+  .filter((s: any) => !s.separata)
   .map((s: any) => {
     const suoi = m.setter.filter((x: any) => x.squadra === s.nome && !VIA.includes(x.nome));
     const haSetter = suoi.length > 0;
-    // Senza setter propri, la catena non esiste: tutto va nella seconda riga.
-    const senza = haSetter ? s.vendite - s.venditeDaSetter : s.vendite;
-    const attesoSenza = haSetter ? s.atteso - s.attesoDaSetter : s.atteso;
-    const cassaSenza = haSetter
-      ? s.cassaChiusure - s.accontoSetter * s.venditeDaSetter
-      : s.cassaChiusure;
     return {
       haSetter,
       nome: s.nome,
@@ -60,11 +44,15 @@ const squadre = m.squadre
       conv: haSetter ? +(s.conversioneSetter * 100).toFixed(1) : 0,
       ticket: haSetter ? s.ticketSetter : 0,
       acconto: haSetter ? s.accontoSetter : 0,
-      rate: Math.round((s.cassaRate / m.finestra.giorni) * 31),
-      // Quello che l'advisor si procura da solo, al ritmo misurato.
-      autoVendite: +((senza / m.finestra.giorni) * 31).toFixed(1),
-      autoTicket: senza > 0 ? Math.round(attesoSenza / senza) : 0,
-      autoAcconto: senza > 0 ? Math.round(cassaSenza / senza) : 0,
+      // La catena degli advisor, misurata sugli appuntamenti che si fissano da soli.
+      advisor: s.advisorAttivi ?? 0,
+      advOggi: +(s.advAlGiorno ?? 0).toFixed(2),
+      advShow: +((s.advShowUp ?? 0) * 100).toFixed(1),
+      advConv: +((s.advConversione ?? 0) * 100).toFixed(1),
+      advSvolte: s.advSvolte ?? 0,
+      advVendite: s.venditeDaSe ?? 0,
+      advTicket: s.ticketDaSe ?? 0,
+      advAcconto: s.accontoDaSe ?? 0,
       chi: haSetter
         ? suoi.map((x: any) => `${x.nome} ${x.alGiorno}`).join(" · ")
         : "nessun setter: gli appuntamenti glieli fissano setter di altre squadre"
@@ -79,11 +67,10 @@ const righe = squadre.map((s: any, i: number) => `
         <td class="origine">dai setter</td>
         <td><input type="number" id="bravi${i}" value="${s.bravi}" min="0" step="1" aria-label="${s.nome}: setter a ritmo alto"></td>
         <td><input type="number" id="meno${i}" value="${s.meno}" min="0" step="1" aria-label="${s.nome}: setter a ritmo basso"></td>
-        <td><input type="number" id="show${i}" value="${s.showUp}" min="0" max="100" step="0.1" aria-label="${s.nome}: show up"></td>
-        <td><input type="number" id="conv${i}" value="${s.conv}" min="0" max="100" step="0.1" aria-label="${s.nome}: conversione"></td>
+        <td><input type="number" id="show${i}" value="${s.showUp}" min="0" max="100" step="0.1" aria-label="${s.nome}: show up dei setter"></td>
+        <td><input type="number" id="conv${i}" value="${s.conv}" min="0" max="100" step="0.1" aria-label="${s.nome}: conversione dai setter"></td>
         <td><input type="number" id="ticket${i}" value="${s.ticket}" min="0" step="50" aria-label="${s.nome}: prezzo medio dai setter"></td>
-        <td><input type="number" id="acconto${i}" value="${s.acconto}" min="0" step="50" aria-label="${s.nome}: acconto medio dai setter"></td>
-        ${vuota}
+        <td><input type="number" id="acconto${i}" value="${s.acconto}" min="0" step="50" aria-label="${s.nome}: incasso subito dai setter"></td>
         <td class="out divisorio" id="app${i}">—</td>
         <td class="out" id="cons${i}">—</td>
         <td class="out" id="vend${i}">—</td>
@@ -91,23 +78,24 @@ const righe = squadre.map((s: any, i: number) => `
         <td class="soldi" id="car${i}">—</td>
       </tr>
       <tr>
-        <td class="origine">${s.haSetter ? "l&rsquo;advisor da solo" : "senza setter propri"}</td>
-        ${vuota}${vuota}${vuota}${vuota}
-        <td><input type="number" id="aTicket${i}" value="${s.autoTicket}" min="0" step="50" aria-label="${s.nome}: prezzo medio senza setter"></td>
-        <td><input type="number" id="aAcconto${i}" value="${s.autoAcconto}" min="0" step="50" aria-label="${s.nome}: acconto medio senza setter"></td>
+        <td class="origine">fissati dagli advisor<small${s.advSvolte < 60 ? ' class="fragile"' : ''}>oggi ${String(s.advOggi).replace(".", ",")} al giorno &middot; tassi su ${s.advSvolte} consulenze</small></td>
+        <td><input type="number" id="adv${i}" value="${s.advisor}" min="0" step="1" aria-label="${s.nome}: quanti advisor"></td>
         ${vuota}
-        <td class="niente divisorio">·</td>
-        <td class="niente">·</td>
-        <td><input type="number" id="aVend${i}" value="${s.autoVendite}" min="0" step="0.5" aria-label="${s.nome}: vendite al mese senza setter"></td>
+        <td><input type="number" id="aShow${i}" value="${s.advShow}" min="0" max="100" step="0.1" aria-label="${s.nome}: show up degli advisor"></td>
+        <td><input type="number" id="aConv${i}" value="${s.advConv}" min="0" max="100" step="0.1" aria-label="${s.nome}: conversione degli advisor"></td>
+        <td><input type="number" id="aTicket${i}" value="${s.advTicket}" min="0" step="50" aria-label="${s.nome}: prezzo medio degli advisor"></td>
+        <td><input type="number" id="aAcconto${i}" value="${s.advAcconto}" min="0" step="50" aria-label="${s.nome}: incasso subito degli advisor"></td>
+        <td class="out divisorio" id="aApp${i}">—</td>
+        <td class="out" id="aCons${i}">—</td>
+        <td class="out" id="aVend${i}">—</td>
         <td class="soldi" id="aAtt${i}">—</td>
         <td class="soldi" id="aCar${i}">—</td>
       </tr>
       <tr class="sintesi">
         <td class="origine">in tutto</td>
         ${vuota}${vuota}${vuota}${vuota}${vuota}${vuota}
-        <td><input type="number" id="rate${i}" value="${s.rate}" min="0" step="100" aria-label="${s.nome}: rate del mese"></td>
-        <td class="niente divisorio">·</td>
-        <td class="niente">·</td>
+        <td class="divisorio" id="tApp${i}">—</td>
+        <td id="tCons${i}">—</td>
         <td id="tVend${i}">—</td>
         <td id="tAtt${i}">—</td>
         <td id="tCar${i}">—</td>
@@ -119,33 +107,35 @@ const html = `<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Simulatore fatturato atteso e caricato</title>
-<meta name="claude:search" content="Simulatore di fatturato atteso e caricato per le squadre commerciali. Si cambiano giorni lavorativi, appuntamenti al giorno, numero di setter, show up, conversione, prezzo medio e acconto, e la pagina ricalcola subito vendite, fatturato atteso e caricato del mese per ogni squadra e in totale. Ogni squadra ha tre righe: quello che nasce dagli appuntamenti dei setter, quello che l'advisor si procura da solo, e la somma con le rate. Parte dai tassi misurati su tre mesi di vendita telefonica.">
+<meta name="claude:search" content="Simulatore di fatturato atteso e caricato per le squadre commerciali a gennaio 2027. Due catene per ogni squadra: gli appuntamenti che fissano i setter (5 al giorno i piu' bravi, 3 gli altri) e i 3 al giorno che ogni advisor deve fissarsi da solo per la regola nuova. Si cambiano giorni lavorativi, ritmo, numero di persone, show up, conversione, prezzo medio e incasso immediato, e la pagina ricalcola vendite, fatturato atteso e caricato del mese per squadra e in totale. Solo vendite High Ticket telefoniche; niente biglietti ICMD, niente vendite da evento, niente rate di vendite di altri mesi.">
 <style>
 ${css}</style>
 </head>
 <body>
 <div class="foglio">
   <h1>Simulatore: fatturato atteso e caricato</h1>
-  <p class="sotto">Parte dai tassi misurati su ${m.finestra.da} &rarr; ${m.finestra.a}
-     (${m.finestra.giorni} giorni), solo vendita telefonica. Cambia un numero qualsiasi e tutto si ricalcola.</p>
+  <p class="sotto">Tassi misurati su ${m.finestra.da} &rarr; ${m.finestra.a} (${m.finestra.giorni} giorni), solo vendite
+     High Ticket telefoniche. Il caricato &egrave; quello che la vendita porta nel mese: acconto e rate dello stesso mese.</p>
 
   <div class="tessere">
-    <div class="tessera"><div class="eti">Appuntamenti</div><div class="num" id="totApp">—</div><div class="pie">fissati dai setter</div></div>
+    <div class="tessera"><div class="eti">Appuntamenti</div><div class="num" id="totApp">—</div><div class="pie">setter e advisor</div></div>
     <div class="tessera"><div class="eti">Consulenze</div><div class="num" id="totCons">—</div><div class="pie">svolte, chi si presenta</div></div>
-    <div class="tessera"><div class="eti">Vendite</div><div class="num" id="totVend">—</div><div class="pie">setter e advisor insieme</div></div>
-    <div class="tessera soldi"><div class="eti">Fatturato atteso</div><div class="num" id="totAtt">—</div><div class="pie">tutto il mese</div></div>
-    <div class="tessera soldi"><div class="eti">Caricato</div><div class="num" id="totCar">—</div><div class="pie">acconti pi&ugrave; rate, tutto il mese</div></div>
+    <div class="tessera"><div class="eti">Vendite</div><div class="num" id="totVend">—</div><div class="pie">nel mese</div></div>
+    <div class="tessera soldi"><div class="eti">Fatturato atteso</div><div class="num" id="totAtt">—</div><div class="pie">valore dei contratti</div></div>
+    <div class="tessera soldi"><div class="eti">Caricato</div><div class="num" id="totCar">—</div><div class="pie">incassato nel mese</div></div>
   </div>
 
   <div class="pannello">
     <h2>Parametri del mese</h2>
     <div class="globali">
       <div class="campo"><label for="giorni">Giorni lavorativi <em>gennaio ne ha 19 feriali</em></label>
-        <input type="number" id="giorni" value="30" min="1" max="31" step="1"></div>
-      <div class="campo"><label for="altoRitmo">Appuntamenti al giorno &middot; ritmo alto</label>
+        <input type="number" id="giorni" value="19" min="1" max="31" step="1"></div>
+      <div class="campo"><label for="altoRitmo">Setter pi&ugrave; bravi <em>appuntamenti al giorno</em></label>
         <input type="number" id="altoRitmo" value="5" min="0" step="0.5"></div>
-      <div class="campo"><label for="bassoRitmo">Appuntamenti al giorno &middot; ritmo basso</label>
+      <div class="campo"><label for="bassoRitmo">Gli altri setter <em>appuntamenti al giorno</em></label>
         <input type="number" id="bassoRitmo" value="3" min="0" step="0.5"></div>
+      <div class="campo spicca"><label for="advRitmo">Ogni advisor <em>fissati da s&eacute;, al giorno</em></label>
+        <input type="number" id="advRitmo" value="3" min="0" step="0.5"></div>
       <div class="scenari">
         <span class="eti">Conversione</span>
         <button type="button" class="scen" data-conv="oggi" aria-pressed="true">di oggi</button>
@@ -162,20 +152,19 @@ ${css}</style>
     <thead>
       <tr>
         <th class="vuota" colspan="2"></th>
-        <th colspan="2">a che ritmo</th>
+        <th colspan="2">quante persone</th>
         <th colspan="2">i tassi</th>
-        <th colspan="3">prezzi e cassa</th>
+        <th colspan="2">prezzi e cassa</th>
         <th class="divisorio" colspan="5">quello che ne esce</th>
       </tr>
       <tr>
         <th colspan="2">Squadra</th>
-        <th>setter<br>ritmo alto</th>
-        <th>setter<br>ritmo basso</th>
+        <th>a ritmo alto</th>
+        <th>a ritmo basso</th>
         <th>show up %</th>
         <th>conversione %</th>
         <th>prezzo medio &euro;</th>
-        <th>acconto medio &euro;</th>
-        <th>rate del mese &euro;</th>
+        <th>subito in cassa &euro;</th>
         <th class="divisorio">appunt.</th>
         <th>consul.</th>
         <th>vendite</th>
@@ -188,7 +177,7 @@ ${css}</style>
     <tfoot>
       <tr>
         <th colspan="2">Il mese, in tutto</th>
-        <td class="vuota" colspan="7">tutte le squadre commerciali, ICMD esclusa</td>
+        <td class="vuota" colspan="6">tutte le squadre commerciali, ICMD esclusa</td>
         <td class="divisorio" id="fApp">—</td>
         <td id="fCons">—</td>
         <td id="fVend">—</td>
@@ -202,38 +191,43 @@ ${css}</style>
 
   <div class="note">
     <h2>Come leggerla</h2>
-    <p><strong>Ogni squadra ha tre righe.</strong> <em>Dai setter</em> &egrave; la catena che si governa:
-       appuntamenti = (setter a ritmo alto &times; 5 + gli altri &times; 3) &times; giorni lavorativi;
-       consulenze = appuntamenti &times; show up; vendite = consulenze &times; conversione.
-       <em>L'advisor da solo</em> sono gli appuntamenti che l'advisor prende per s&eacute;, senza un setter
-       dietro: non si muovono cambiando il ritmo, e infatti l&igrave; le vendite al mese si scrivono a mano.
-       <em>In tutto</em> somma le due, e aggiunge le rate.</p>
-    <p><strong>MBE Management non ha setter propri:</strong> i suoi appuntamenti glieli fissano setter di
-       altre squadre. Per lei la prima riga resta a zero e tutte le vendite stanno nella seconda, che
-       quindi comprende anche quelle procurate da altri. Se un domani le danno un setter, bastera&rsquo;
-       scriverlo nella prima riga e la catena si accende.</p>
-    <p><strong>Pi&ugrave; della met&agrave; delle vendite telefoniche non passa dai setter</strong> — 117 su 211 nella
-       finestra misurata. &Egrave; il motivo per cui la seconda riga esiste: senza, il mese sembrerebbe molto
-       pi&ugrave; povero di com'&egrave;.</p>
-    <p><strong>Le vendite da evento sono escluse</strong> in ogni numero di questa pagina: non nascono da un
-       appuntamento fissato al telefono e hanno i loro conti.</p>
-    <p><strong>Le rate non dipendono da questo mese:</strong> sono pagamenti di vendite gi&agrave; fatte, e stanno
-       qui perch&eacute; il caricato le comprende. Il valore proposto &egrave; quello misurato, riportato su 31 giorni.</p>
-    <p><strong>Lo show up si misura sugli esiti</strong> — svolte su svolte pi&ugrave; no show — non sugli
-       appuntamenti presi: quelli presi a fine mese un esito non ce l'hanno ancora.</p>
+    <p><strong>Ogni squadra ha due catene e una somma.</strong> <em>Dai setter</em>: appuntamenti =
+       (setter a ritmo alto &times; 5 + gli altri &times; 3) &times; giorni. <em>Fissati dagli advisor</em>: la regola
+       nuova, appuntamenti = advisor &times; 3 &times; giorni. Poi tutte e due allo stesso modo: consulenze =
+       appuntamenti &times; show up, vendite = consulenze &times; conversione.</p>
+    <p><strong>I tassi delle due catene sono diversi, e vanno tenuti separati.</strong> Un appuntamento che
+       l'advisor si prende da solo non si presenta n&eacute; converte come quello che gli passa un setter: i numeri
+       proposti sono quelli misurati, catena per catena.</p>
+    <p><strong>Tre al giorno &egrave; un salto, non un ritocco.</strong> Sotto a ogni squadra c'&egrave; a che ritmo i suoi
+       advisor si fissano appuntamenti oggi: tra lo 0,3 e l'1 al giorno. Tre vuol dire da tre a dieci volte
+       tanto, e la proiezione vale solo se quel ritmo si tiene davvero, tutti i giorni.</p>
+    <p><strong>Attenzione ai tassi misurati su pochi casi</strong> (in rosso sotto il nome della catena). La
+       conversione degli advisor di Diventa Coach &egrave; il 52,8%, ma su 36 consulenze soltanto: sono gli
+       appuntamenti che oggi un advisor sceglie di prendersi, i pi&ugrave; caldi che ha. Moltiplicarne il numero per
+       dieci non tiene quel tasso — i lead che si chiamano per arrivare a tre al giorno sono pi&ugrave; freddi.
+       Su quella riga la proiezione a conversione di oggi va letta come un tetto, non come una previsione;
+       gli scenari al 15, 20 e 25% danno una lettura pi&ugrave; prudente.</p>
+    <p><strong>Solo High Ticket, solo telefonica.</strong> Fuori i biglietti ICMD e le vendite da evento. Senza
+       questo filtro entravano 228 biglietti da 330 euro medi venduti senza consulenza, e la conversione
+       saliva a percentuali impossibili.</p>
+    <p><strong>Il caricato &egrave; quello che il mese porta nel mese:</strong> l'acconto della vendita pi&ugrave; le rate che
+       quella stessa vendita paga prima che il mese finisca. Le rate di contratti firmati mesi fa arrivano
+       comunque e non dipendono da quanti appuntamenti si fissano: stanno fuori.</p>
+    <p><strong>Lo show up si misura sugli esiti</strong> — svolte su svolte pi&ugrave; no show — non sugli appuntamenti
+       presi: quelli presi a fine mese un esito non ce l'hanno ancora.</p>
   </div>
 </div>
 
 <script>
 const N = ${squadre.length};
-const DATI = ${JSON.stringify(squadre.map((s: any) => ({ conv: s.conv })))};
+const DATI = ${JSON.stringify(squadre.map((s: any) => ({ conv: s.conv, aConv: s.advConv })))};
 const $ = (id) => document.getElementById(id);
 const euro = (v) => Math.round(v).toLocaleString("it-IT");
 const dec = (v) => v.toFixed(1).replace(".", ",");
 const num = (id) => { const v = parseFloat($(id).value); return Number.isFinite(v) ? v : 0; };
 
 function conta() {
-  const giorni = num("giorni"), alto = num("altoRitmo"), basso = num("bassoRitmo");
+  const giorni = num("giorni"), alto = num("altoRitmo"), basso = num("bassoRitmo"), ritmoAdv = num("advRitmo");
   let fApp = 0, fCons = 0, fVend = 0, fAtt = 0, fCar = 0;
 
   for (let i = 0; i < N; i++) {
@@ -249,21 +243,27 @@ function conta() {
     $("att" + i).textContent = euro(att);
     $("car" + i).textContent = euro(car);
 
-    // 2. Quello che l'advisor si procura da solo.
-    const aVend = num("aVend" + i);
+    // 2. La catena degli advisor: stessa aritmetica, tassi suoi.
+    const aApp = num("adv" + i) * ritmoAdv * giorni;
+    const aCons = aApp * num("aShow" + i) / 100;
+    const aVend = aCons * num("aConv" + i) / 100;
     const aAtt = aVend * num("aTicket" + i);
     const aCar = aVend * num("aAcconto" + i);
+    $("aApp" + i).textContent = euro(aApp);
+    $("aCons" + i).textContent = euro(aCons);
+    $("aVend" + i).textContent = dec(aVend);
     $("aAtt" + i).textContent = euro(aAtt);
     $("aCar" + i).textContent = euro(aCar);
 
-    // 3. Il conto della squadra, rate comprese.
-    const rate = num("rate" + i);
+    // 3. Il conto della squadra.
+    $("tApp" + i).textContent = euro(app + aApp);
+    $("tCons" + i).textContent = euro(cons + aCons);
     $("tVend" + i).textContent = dec(vend + aVend);
     $("tAtt" + i).textContent = euro(att + aAtt);
-    $("tCar" + i).textContent = euro(car + aCar + rate);
+    $("tCar" + i).textContent = euro(car + aCar);
 
-    fApp += app; fCons += cons; fVend += vend + aVend;
-    fAtt += att + aAtt; fCar += car + aCar + rate;
+    fApp += app + aApp; fCons += cons + aCons; fVend += vend + aVend;
+    fAtt += att + aAtt; fCar += car + aCar;
   }
 
   $("fApp").textContent = euro(fApp);
@@ -281,11 +281,14 @@ function conta() {
 const bottoni = document.querySelectorAll("button[data-conv]");
 const spegniTutti = () => bottoni.forEach((x) => x.setAttribute("aria-pressed", "false"));
 
+// Uno scenario muove tutte e due le catene: una conversione al 20% che valesse
+// solo per i setter direbbe meta' della verita'.
 bottoni.forEach((b) => {
   b.addEventListener("click", () => {
     const quale = b.dataset.conv;
     for (let i = 0; i < N; i++) {
       $("conv" + i).value = quale === "oggi" ? DATI[i].conv : Number(quale);
+      $("aConv" + i).value = quale === "oggi" ? DATI[i].aConv : Number(quale);
     }
     spegniTutti();
     b.setAttribute("aria-pressed", "true");
@@ -293,10 +296,9 @@ bottoni.forEach((b) => {
   });
 });
 
-// Toccata a mano una conversione, nessuno scenario e' piu' quello scelto:
-// lasciare il bottone acceso direbbe una cosa che non e' piu' vera.
 document.addEventListener("input", (e) => {
-  if (e.target.id && e.target.id.startsWith("conv")) spegniTutti();
+  const id = e.target.id || "";
+  if (id.startsWith("conv") || id.startsWith("aConv")) spegniTutti();
   conta();
 });
 
@@ -307,4 +309,5 @@ conta();
 </html>`;
 
 fs.writeFileSync("scripts/simulatore/index.html", html);
-console.log(`scritto scripts/simulatore/index.html  (${(html.length / 1024).toFixed(1)} KB, ${squadre.length} squadre, 3 righe ciascuna)`);
+console.log(`scritto scripts/simulatore/index.html  (${(html.length / 1024).toFixed(1)} KB, ${squadre.length} squadre)`);
+for (const s of squadre) console.log(`   ${s.nome.padEnd(15)} setter ${s.bravi}+${s.meno}  advisor ${s.advisor} (oggi ${s.advOggi}/g)  show ${s.showUp}/${s.advShow}  conv ${s.conv}/${s.advConv}`);

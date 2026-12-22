@@ -45,7 +45,19 @@ const A = process.argv[3] || "2026-12-21";
 
 const n = (v: any) => (Number(v) || 0);
 const eur = (v: number) => Math.round(v).toLocaleString("it-IT");
+const HIGH_TICKET = "1572014288";  // la pipeline dei Boom, non quella delle trattative
 const pct = (v: number) => (v * 100).toFixed(1).replace(".", ",") + "%";
+
+// "Tre al giorno" si misura sui giorni in cui si lavora, non sui giorni del
+// calendario: dividere per 91 farebbe sembrare tutti piu' lenti di quanto sono.
+function giorniFeriali(da: string, a: string): number {
+  let n = 0;
+  for (let d = new Date(da + "T12:00:00Z"); d <= new Date(a + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() + 1)) {
+    const g = d.getUTCDay();
+    if (g !== 0 && g !== 6) n++;
+  }
+  return n;
+}
 
 (async () => {
   const token = process.env.HUBSPOT_PRIVATE_APP_TOKEN!;
@@ -67,6 +79,8 @@ const pct = (v: number) => (v * 100).toFixed(1).replace(".", ",") + "%";
 
   console.log(`finestra ${DA} -> ${A}   SOLO VENDITA TELEFONICA\n`);
 
+  const GIORNI_UTILI = giorniFeriali(DA, A);
+
   // 1. Appuntamenti, svolte e no show: dalle funzioni delle pagine squadre.
   const f = await calcolaFinestra(token, DA, A, () => {}, false);
 
@@ -75,15 +89,62 @@ const pct = (v: number) => (v * 100).toFixed(1).replace(".", ",") + "%";
   const incassi = await sfoglia(token, BOOM,
     [{ propertyName: "data_di_pagamento", operator: "GTE", value: String(estremi) },
      { propertyName: "data_di_pagamento", operator: "LT", value: String(fine) }],
-    ["hubspot_owner_id", "setter", "tipologia_di_incasso", "importo", "fatturato_atteso", "boom_stage", "tipo_di_vendita"]);
+    ["hubspot_owner_id", "setter", "tipologia_di_incasso", "importo", "fatturato_atteso", "boom_stage", "tipo_di_vendita", "hs_pipeline", "id_trattativa", "data_di_pagamento"]);
+
+  /*
+   * LE RATE CHE CONTANO SONO SOLO QUELLE DELLA VENDITA DEL MESE.
+   *
+   * Prima il caricato comprendeva tutte le rate incassate nella finestra, anche
+   * quelle di contratti firmati mesi fa: un blocco che arriva comunque e che
+   * non dipende da quanti appuntamenti si fissano a gennaio. Messo accanto a
+   * una proiezione serviva solo a gonfiarla.
+   *
+   * Quello che conta e' l'altra meta': chi compra a gennaio e paga subito anche
+   * la prima rata, nello stesso mese. Per riconoscerla serve legare la rata
+   * alla sua vendita, e il ponte e' id_trattativa.
+   */
+  const meseDi = (v: any) => String(v ?? "").slice(0, 7);
+  const ratePerTrattativaMese = new Map<string, number>();
+  for (const b of incassi) {
+    const p = b.properties ?? {};
+    if ((p.boom_stage ?? "").trim() === "recessed") continue;
+    if (String(p.tipo_di_vendita ?? "").trim() !== "Telefonica") continue;
+    if (String(p.hs_pipeline ?? "") !== HIGH_TICKET) continue;
+    const tip = (p.tipologia_di_incasso ?? "").trim();
+    if (CHIUSURE_TIPOLOGIE.has(tip) || !BOOM_TIPOLOGIE.has(tip)) continue;
+    const id = String(p.id_trattativa ?? "").trim();
+    if (!id) continue;
+    const k = id + "|" + meseDi(p.data_di_pagamento);
+    ratePerTrattativaMese.set(k, (ratePerTrattativaMese.get(k) ?? 0) + n(p.importo));
+  }
+  const rateGiaContate = new Set<string>();
 
   type Riga = { fissati: number; svolte: number; noShow: number; consulenze: number;
                 vendite: number; atteso: number; caricato: number;
                 cassaChiusure: number; cassaRate: number; setterAttivi: Set<string>;
-                venditeDaSetter: number; attesoDaSetter: number; cassaDaSetter: number };
+                venditeDaSetter: number; attesoDaSetter: number; cassaDaSetter: number;
+                // LA CATENA DELL'ADVISOR, misurata come quella dei setter.
+                // Un advisor che fissa per se' compare lui nel campo Setter:
+                // sono i "fissati da te" della riunione. Hanno un loro show up
+                // (chi te lo fissi tu si presenta diversamente) e una loro
+                // conversione, e dal 2027 sono una regola - 3 al giorno - non
+                // piu' un di piu' che capita.
+                advFissati: number; advSvolte: number; advNoShow: number;
+                advisorAttivi: Set<string>;
+                // TRE CATEGORIE, NON DUE. Dividere le vendite in "dai setter" e
+                // "tutto il resto" dava a Diventa Coach il 72% di conversione e
+                // a ICMD il 1140%: dentro al resto finiva anche chi ha il campo
+                // Setter vuoto, cioe' vendite che un appuntamento tracciato non
+                // ce l'hanno proprio. Quelle non si proiettano da nessuna
+                // catena, e tenerle con le auto-fissate gonfiava il tasso.
+                venditeDaSe: number; attesoDaSe: number; cassaDaSe: number;
+                venditeIgnote: number; attesoIgnote: number; cassaIgnote: number };
   const vuota = (): Riga => ({ fissati: 0, svolte: 0, noShow: 0, consulenze: 0, vendite: 0, atteso: 0,
                                caricato: 0, cassaChiusure: 0, cassaRate: 0, setterAttivi: new Set(),
-                               venditeDaSetter: 0, attesoDaSetter: 0, cassaDaSetter: 0 });
+                               venditeDaSetter: 0, attesoDaSetter: 0, cassaDaSetter: 0,
+                               advFissati: 0, advSvolte: 0, advNoShow: 0, advisorAttivi: new Set(),
+                               venditeDaSe: 0, attesoDaSe: 0, cassaDaSe: 0,
+                               venditeIgnote: 0, attesoIgnote: 0, cassaIgnote: 0 });
   const per = new Map<string, Riga>();
   for (const s of squadre) per.set(s.nome, vuota());
   const perSetter = new Map<string, { nome: string; squadra: string; fissati: number; giorni: Set<string> }>();
@@ -105,6 +166,11 @@ const pct = (v: number) => (v * 100).toFixed(1).replace(".", ",") + "%";
         }
       } else {
         r.consulenze += n(v.svolteComeProprietario);
+        // Lo stesso advisor, nel ruolo di chi fissa.
+        r.advFissati += n(v.appuntamenti);
+        r.advSvolte += n(v.svolteComeSetter);
+        r.advNoShow += n(v.noShowComeSetter);
+        if (n(v.svolteComeProprietario) > 0 || n(v.appuntamenti) > 0) r.advisorAttivi.add(id);
       }
     }
   }
@@ -115,6 +181,12 @@ const pct = (v: number) => (v * 100).toFixed(1).replace(".", ",") + "%";
     if (!dove || dove.ruolo !== "advisor") continue;
     if ((p.boom_stage ?? "").trim() === "recessed") continue;
     if (String(p.tipo_di_vendita ?? "").trim() !== "Telefonica") continue;
+    // SOLO HIGH TICKET. Senza questo filtro entravano 228 biglietti ICMD da
+    // 330 euro medi, venduti senza consulenza: le vendite superavano le
+    // consulenze svolte e la conversione saliva al 72%, a ICMD al 1140%.
+    // Le consulenze, che vengono dalla pipeline appuntamenti, erano gia' solo
+    // High Ticket: il denominatore era pulito e il numeratore no.
+    if (String(p.hs_pipeline ?? "") !== HIGH_TICKET) continue;
     const tip = (p.tipologia_di_incasso ?? "").trim();
     const r = per.get(dove.squadra)!;
     if (BOOM_TIPOLOGIE.has(tip)) r.caricato += n(p.importo);
@@ -122,19 +194,43 @@ const pct = (v: number) => (v * 100).toFixed(1).replace(".", ",") + "%";
       const valore = n(p.fatturato_atteso) || n(p.importo);
       r.vendite += 1;
       r.atteso += valore;
-      r.cassaChiusure += n(p.importo);
+      // L'acconto, piu' le rate che la stessa vendita ha gia' pagato nel mese
+      // in cui e' nata. Una chiave si consuma una volta sola: due chiusure
+      // sulla stessa trattativa nello stesso mese non si prendono le rate due
+      // volte.
+      const idT = String(p.id_trattativa ?? "").trim();
+      const k = idT + "|" + meseDi(p.data_di_pagamento);
+      let subito = n(p.importo);
+      if (idT && !rateGiaContate.has(k)) {
+        subito += ratePerTrattativaMese.get(k) ?? 0;
+        rateGiaContate.add(k);
+      }
+      r.cassaChiusure += subito;
       // La catena dei setter: solo le vendite nate da un appuntamento che ha
       // fissato qualcun altro. Setter vuoto, o uguale al proprietario, vuol
       // dire che l'advisor se l'e' preso da solo - e quello non si proietta
       // dagli appuntamenti dei setter.
       const chiHaFissato = String(p.setter ?? "").trim();
-      if (chiHaFissato && chiHaFissato !== String(p.hubspot_owner_id ?? "")) {
+      const suo = String(p.hubspot_owner_id ?? "");
+      if (chiHaFissato && chiHaFissato !== suo) {
         r.venditeDaSetter += 1;
         r.attesoDaSetter += valore;
-        r.cassaDaSetter += n(p.importo);
+        r.cassaDaSetter += subito;
+      } else if (chiHaFissato === suo && chiHaFissato) {
+        r.venditeDaSe += 1;
+        r.attesoDaSe += valore;
+        r.cassaDaSe += subito;
+      } else {
+        r.venditeIgnote += 1;
+        r.attesoIgnote += valore;
+        r.cassaIgnote += subito;
       }
     } else if (BOOM_TIPOLOGIE.has(tip)) {
-      r.cassaRate += n(p.importo);
+      // Rate di vendite di altri mesi: si misurano per sapere quanto pesano,
+      // ma non entrano nella proiezione di gennaio.
+      const idT = String(p.id_trattativa ?? "").trim();
+      const k = idT + "|" + meseDi(p.data_di_pagamento);
+      if (!idT || !rateGiaContate.has(k)) r.cassaRate += n(p.importo);
     }
   }
 
@@ -182,6 +278,28 @@ const pct = (v: number) => (v * 100).toFixed(1).replace(".", ",") + "%";
   console.log(`\n* fuori dal totale.  cassa per euro venduto: ${(tot.atteso ? tot.caricato / tot.atteso : 0).toFixed(3)}`);
 
   console.log("\nLA CATENA DEI SETTER, isolata: solo le vendite nate da un appuntamento altrui");
+  console.log();
+  console.log("LA CATENA DELL'ADVISOR: quello che si fissa da solo");
+  console.log("squadra".padEnd(16) + "advisor   fissati   al giorno   svolte  noShow   showup   vendite   conversione   ticket   acconto");
+  for (const s of squadre) {
+    const r = per.get(s.nome)!;
+    if (!r.advisorAttivi.size) continue;
+    const show = r.advSvolte + r.advNoShow ? r.advSvolte / (r.advSvolte + r.advNoShow) : 0;
+    const vAdv = r.venditeDaSe;
+    const conv = r.advSvolte ? vAdv / r.advSvolte : 0;
+    const alGiorno = r.advisorAttivi.size ? r.advFissati / r.advisorAttivi.size / GIORNI_UTILI : 0;
+    console.log((s.nome + (s.separata ? " *" : "")).padEnd(16) +
+      String(r.advisorAttivi.size).padStart(7) + String(r.advFissati).padStart(10) +
+      alGiorno.toFixed(2).padStart(12) +
+      String(r.advSvolte).padStart(9) + String(r.advNoShow).padStart(8) +
+      pct(show).padStart(9) + String(vAdv).padStart(10) + pct(conv).padStart(14) +
+      Math.round(vAdv ? r.attesoDaSe / vAdv : 0).toLocaleString("it-IT").padStart(9) +
+      Math.round(vAdv ? r.cassaDaSe / vAdv : 0).toLocaleString("it-IT").padStart(10) +
+      ("   senza traccia: " + r.venditeIgnote + " vendite, " +
+       Math.round(r.attesoIgnote).toLocaleString("it-IT") + " euro"));
+  }
+
+  console.log();
   console.log("squadra".padEnd(16) + "svolte   vendite   conversione   ticket    acconto    su tutte le vendite");
   for (const s of squadre) {
     const r = per.get(s.nome)!;
@@ -221,6 +339,15 @@ const pct = (v: number) => (v * 100).toFixed(1).replace(".", ",") + "%";
         nome: s.nome,
         setterAttivi: r.setterAttivi.size,
         fissati: r.fissati, svolte: r.svolte, noShow: r.noShow,
+        advisorAttivi: r.advisorAttivi.size,
+        advFissati: r.advFissati, advSvolte: r.advSvolte, advNoShow: r.advNoShow,
+        advShowUp: r.advSvolte + r.advNoShow ? r.advSvolte / (r.advSvolte + r.advNoShow) : 0,
+        advAlGiorno: r.advisorAttivi.size ? r.advFissati / r.advisorAttivi.size / GIORNI_UTILI : 0,
+        advConversione: r.advSvolte ? r.venditeDaSe / r.advSvolte : 0,
+        venditeDaSe: r.venditeDaSe, attesoDaSe: r.attesoDaSe, cassaDaSe: r.cassaDaSe,
+        ticketDaSe: r.venditeDaSe ? Math.round(r.attesoDaSe / r.venditeDaSe) : 0,
+        accontoDaSe: r.venditeDaSe ? Math.round(r.cassaDaSe / r.venditeDaSe) : 0,
+        venditeIgnote: r.venditeIgnote, attesoIgnote: r.attesoIgnote, cassaIgnote: r.cassaIgnote,
         showUp: r.svolte + r.noShow ? r.svolte / (r.svolte + r.noShow) : 0,
         consulenze: r.consulenze,
         vendite: r.vendite,
