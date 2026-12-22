@@ -210,7 +210,7 @@ ${css}</style>
         <th>show up %</th>
         <th>conversione %</th>
         <th>prezzo medio &euro;</th>
-        <th>subito in cassa &euro;</th>
+        <th>acconto medio &euro;</th>
         <th class="divisorio">appunt.</th>
         <th>consul.</th>
         <th>vendite</th>
