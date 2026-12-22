@@ -148,6 +148,9 @@ function giorniFeriali(da: string, a: string): number {
   const per = new Map<string, Riga>();
   for (const s of squadre) per.set(s.nome, vuota());
   const perSetter = new Map<string, { nome: string; squadra: string; fissati: number; giorni: Set<string> }>();
+  // Gli advisor con nome e cognome, come i setter: sotto il nome della squadra
+  // si vuole leggere chi sono, non quanti sono.
+  const perAdvisor = new Map<string, { nome: string; squadra: string; fissati: number }>();
 
   for (const [giorno, persone] of Object.entries(f.giorni)) {
     for (const [id, v] of Object.entries(persone as Record<string, any>)) {
@@ -170,7 +173,12 @@ function giorniFeriali(da: string, a: string): number {
         r.advFissati += n(v.appuntamenti);
         r.advSvolte += n(v.svolteComeSetter);
         r.advNoShow += n(v.noShowComeSetter);
-        if (n(v.svolteComeProprietario) > 0 || n(v.appuntamenti) > 0) r.advisorAttivi.add(id);
+        if (n(v.svolteComeProprietario) > 0 || n(v.appuntamenti) > 0) {
+          r.advisorAttivi.add(id);
+          const a = perAdvisor.get(id) ?? { nome: nomiPersona.get(id) ?? id, squadra: dove.squadra, fissati: 0 };
+          a.fissati += n(v.appuntamenti);
+          perAdvisor.set(id, a);
+        }
       }
     }
   }
@@ -347,6 +355,10 @@ function giorniFeriali(da: string, a: string): number {
         setterAttivi: r.setterAttivi.size,
         fissati: r.fissati, svolte: r.svolte, noShow: r.noShow,
         advisorAttivi: r.advisorAttivi.size,
+        advisorElenco: [...perAdvisor.values()]
+          .filter((a) => a.squadra === s.nome)
+          .map((a) => ({ nome: a.nome, alGiorno: +(a.fissati / GIORNI_UTILI).toFixed(2) }))
+          .sort((a, b) => b.alGiorno - a.alGiorno),
         advFissati: r.advFissati, advSvolte: r.advSvolte, advNoShow: r.advNoShow,
         advShowUp: r.advSvolte + r.advNoShow ? r.advSvolte / (r.advSvolte + r.advNoShow) : 0,
         advAlGiorno: r.advisorAttivi.size ? r.advFissati / r.advisorAttivi.size / GIORNI_UTILI : 0,

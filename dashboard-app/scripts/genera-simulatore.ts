@@ -58,7 +58,8 @@ const CARTELLA_SQUADRE = "C:/Users/Angelo/Desktop/Windserf/Squadre";
 const m = JSON.parse(fs.readFileSync("scripts/_tassi-misurati.json", "utf8"));
 const css = fs.readFileSync("scripts/simulatore.css", "utf8");
 const VIA = ["Giusy Pucci"];  // Advisor ICMD dal 1 gennaio 2027
-const SOGLIA = 2;             // appuntamenti al giorno: sopra, ritmo alto
+const SOGLIA = 2;
+const virgola = (v: number) => String(v).replace(".", ",");             // appuntamenti al giorno: sopra, ritmo alto
 
 const squadre = m.squadre
   .filter((s: any) => !s.separata)
@@ -89,12 +90,18 @@ const squadre = m.squadre
       advAcconto: s.accontoDaSe ?? 0,
       // UNO PER RIGA, non una sfilza separata da puntini: sotto il nome della
       // squadra si leggono come un elenco di persone, che e' quello che sono.
-      elenco: haSetter ? suoi.map((x: any) => `${x.nome} ${x.alGiorno}`) : [],
+      elenco: haSetter ? suoi.map((x: any) => `${x.nome} ${virgola(x.alGiorno)}`) : [],
+      // GLI ADVISOR ALLO STESSO MODO: nome, cognome e a che ritmo si fissano
+      // appuntamenti da soli. Il dato c'era gia', ma stretto dentro la riga
+      // della tabella e in rosso: letto li' confondeva i tassi della riga con
+      // il ritmo delle persone. Sotto il nome della squadra, accanto ai setter,
+      // dice quello che deve dire - chi sono e quanto fanno oggi.
+      elencoAdvisor: (s.advisorElenco ?? []).map((x: any) => `${x.nome} ${virgola(x.alGiorno)}`),
       chi: !haSetter
-        ? "nessun setter: gli appuntamenti glieli fissano setter di altre squadre"
+        ? "nessun setter al momento"
         : PUBBLICA
           ? `${suoi.length} setter`
-          : suoi.map((x: any) => `${x.nome} ${x.alGiorno}`).join(" · ")
+          : suoi.map((x: any) => `${x.nome} ${virgola(x.alGiorno)}`).join(" · ")
     };
   });
 
@@ -216,7 +223,7 @@ ${css}</style>
     <tfoot>
       <tr>
         <th colspan="2">Il mese, in tutto</th>
-        <td class="vuota" colspan="6">tutte le squadre commerciali, ICMD esclusa</td>
+        <td class="vuota" colspan="6">tutte le squadre commerciali</td>
         <td class="divisorio" id="fApp">—</td>
         <td id="fCons">—</td>
         <td id="fVend">—</td>
