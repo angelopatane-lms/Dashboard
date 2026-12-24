@@ -25,7 +25,8 @@ export type Modulo = {
   name: string;
   createdAt?: string;
   updatedAt?: string;
-  fieldGroups?: Array<{ fields?: Campo[] }>;
+  fieldGroups?: Array<{ fields?: Campo[] } & Record<string, unknown>>;
+  legalConsentOptions?: { type?: string } & Record<string, unknown>;
   configuration?: Record<string, unknown> & {
     postSubmitAction?: { type: string; value?: string };
   };

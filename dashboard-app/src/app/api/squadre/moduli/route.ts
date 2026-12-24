@@ -239,6 +239,11 @@ async function moduloDelPerimetro(id: string, prefisso: string): Promise<Modulo>
   return m;
 }
 
+/** Un gruppo di campi come li vuole HubSpot. */
+function gruppo(fields: Campo[]) {
+  return { groupType: "default_group", richTextType: "text", fields };
+}
+
 function campo(
   name: string,
   fieldType: string,
@@ -354,6 +359,9 @@ function inChiaro(m: Modulo, iscritti?: { quanti: number; troncato: boolean }) {
     allineamento_pulsante: m.displayOptions?.style?.submitAlignment ?? null,
     carattere: carattereCorto(m.displayOptions?.style?.fontFamily),
     domande: campi.filter((c) => !c.hidden).map((c) => ({ nome: c.name, etichetta: c.label, obbligatoria: c.required })),
+    // Le due scelte che si fanno alla nascita e che ora si possono rifare.
+    telefono: campi.some((c) => c.name === "phone"),
+    privacy: (m.legalConsentOptions?.type ?? "") !== "none",
     iscritti: iscritti ? iscritti.quanti : null,
     iscritti_almeno: iscritti ? iscritti.troncato : false,
     incorpora:
@@ -453,7 +461,6 @@ export async function POST(req: NextRequest) {
   }
 
   const ora = new Date().toISOString();
-  const gruppo = (fields: Campo[]) => ({ groupType: "default_group", richTextType: "text", fields });
   const nuovo = {
     name: nome,
     formType: "hubspot",
@@ -524,6 +531,8 @@ export async function PATCH(req: NextRequest) {
     carattere?: string;
     nome?: string;
     produzione?: boolean;
+    telefono?: boolean;
+    privacy?: boolean;
   };
   try {
     corpo = await req.json();
@@ -597,6 +606,34 @@ export async function PATCH(req: NextRequest) {
           staccati["contacts.id_campagna_refresh"] ?? 0,
           freschi
         );
+      }
+    }
+
+    // I DATI RICHIESTI SI CAMBIANO ANCHE DOPO. Il campo si aggiunge o si
+    // toglie dai gruppi che il modulo ha gia': il codice incollato sulla
+    // landing non cambia, e chi ha gia' compilato resta dov'e'. Togliere il
+    // telefono non cancella i numeri raccolti: smette solo di chiederlo.
+    if (typeof corpo.telefono === "boolean") {
+      const base = ((patch.fieldGroups as Modulo["fieldGroups"]) ?? m.fieldGroups ?? []);
+      const gia = base.some((g) => (g.fields ?? []).some((c) => c.name === "phone"));
+      if (corpo.telefono && !gia) {
+        const dopoEmail = base.findIndex((g) => (g.fields ?? []).some((c) => c.name === "email"));
+        const nuovi = [...base];
+        nuovi.splice(dopoEmail < 0 ? nuovi.length : dopoEmail + 1, 0, gruppo([campo("phone", "phone", "Telefono")]));
+        patch.fieldGroups = nuovi;
+      } else if (!corpo.telefono && gia) {
+        patch.fieldGroups = base
+          .map((g) => ({ ...g, fields: (g.fields ?? []).filter((c) => c.name !== "phone") }))
+          .filter((g) => (g.fields ?? []).length > 0);
+      }
+    }
+
+    // LE CASELLE DEL CONSENSO sono un blocco solo: o c'e' quello nostro, con
+    // il link alla Privacy Policy, o non c'e' niente.
+    if (typeof corpo.privacy === "boolean") {
+      const gia = (m.legalConsentOptions?.type ?? "") !== "none";
+      if (corpo.privacy !== gia) {
+        patch.legalConsentOptions = corpo.privacy ? CONSENSO : { type: "none" };
       }
     }
 
