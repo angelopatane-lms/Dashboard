@@ -259,6 +259,73 @@ function campo(
   };
 }
 
+/**
+ * L'ASPETTO DEL MODULO: i colori che HubSpot lascia cambiare.
+ *
+ * Il modulo vive dentro la landing del fornitore, e con i colori di serie di
+ * HubSpot - pulsante arancione, etichette blu scuro - ci sta come un cerotto.
+ * Questi sono i pochi valori che l'API espone sotto `displayOptions.style` e
+ * che bastano a farlo somigliare alla pagina che lo ospita.
+ *
+ * NON SI ACCETTA QUALUNQUE COSA. Il valore finisce dentro il CSS del modulo,
+ * quindi un colore e' sei cifre esadecimali e nient'altro, e l'allineamento e
+ * il carattere si scelgono da una lista chiusa: cosi' da qui non entra codice.
+ */
+const COLORE = /^#[0-9a-fA-F]{6}$/;
+const ALLINEAMENTI = ["left", "center", "right"] as const;
+const CARATTERI: Record<string, string> = {
+  arial: "arial, helvetica, sans-serif",
+  helvetica: "helvetica, arial, sans-serif",
+  georgia: "georgia, times, serif",
+  times: "times new roman, times, serif",
+  verdana: "verdana, geneva, sans-serif",
+  tahoma: "tahoma, verdana, sans-serif",
+  "trebuchet ms": "trebuchet ms, helvetica, sans-serif",
+  "courier new": "courier new, courier, monospace",
+  sistema: "-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif"
+};
+
+type Aspetto = {
+  colore_pulsante?: string;
+  colore_testo_pulsante?: string;
+  colore_etichette?: string;
+  allineamento_pulsante?: string;
+  carattere?: string;
+};
+
+/**
+ * Lo stile da scrivere su HubSpot, preso solo da quello che e' valido.
+ *
+ * Un valore storto non ferma la richiesta e non ne corregge un altro: viene
+ * semplicemente ignorato, e il modulo resta com'era su quella voce. Rifiutare
+ * tutto per una sfumatura sbagliata costerebbe al fornitore un giro intero.
+ */
+function stileDa(corpo: Aspetto): Record<string, string> {
+  const stile: Record<string, string> = {};
+  if (COLORE.test(String(corpo.colore_pulsante ?? ""))) stile.submitColor = corpo.colore_pulsante!;
+  if (COLORE.test(String(corpo.colore_testo_pulsante ?? ""))) stile.submitFontColor = corpo.colore_testo_pulsante!;
+  if (COLORE.test(String(corpo.colore_etichette ?? ""))) {
+    // Le etichette, i testi di aiuto e quello della privacy sono tre colori
+    // distinti su HubSpot, ma per chi compila sono "il testo del modulo":
+    // tenerli insieme evita tre scelte per ottenere una cosa sola.
+    stile.labelTextColor = corpo.colore_etichette!;
+    stile.helpTextColor = corpo.colore_etichette!;
+    stile.legalConsentTextColor = corpo.colore_etichette!;
+  }
+  const all = String(corpo.allineamento_pulsante ?? "").trim().toLowerCase();
+  if ((ALLINEAMENTI as readonly string[]).includes(all)) stile.submitAlignment = all;
+  const car = String(corpo.carattere ?? "").trim().toLowerCase();
+  if (CARATTERI[car]) stile.fontFamily = CARATTERI[car];
+  return stile;
+}
+
+/** Dal valore di HubSpot al nome corto che la pagina mostra. */
+function carattereCorto(valore: string | null | undefined): string | null {
+  const v = String(valore ?? "").trim().toLowerCase();
+  for (const [corto, lungo] of Object.entries(CARATTERI)) if (lungo === v) return corto;
+  return v ? v.split(",")[0]!.trim() : null;
+}
+
 /** Quello che il fornitore vede di un modulo: niente id interni di HubSpot. */
 function inChiaro(m: Modulo, iscritti?: { quanti: number; troncato: boolean }) {
   const campi = (m.fieldGroups ?? []).flatMap((g) => g.fields ?? []);
@@ -281,6 +348,11 @@ function inChiaro(m: Modulo, iscritti?: { quanti: number; troncato: boolean }) {
     dopo_invio: m.configuration?.postSubmitAction?.value ?? null,
     tipo_dopo_invio: m.configuration?.postSubmitAction?.type ?? null,
     bottone: m.displayOptions?.submitButtonText ?? null,
+    colore_pulsante: m.displayOptions?.style?.submitColor ?? null,
+    colore_testo_pulsante: m.displayOptions?.style?.submitFontColor ?? null,
+    colore_etichette: m.displayOptions?.style?.labelTextColor ?? null,
+    allineamento_pulsante: m.displayOptions?.style?.submitAlignment ?? null,
+    carattere: carattereCorto(m.displayOptions?.style?.fontFamily),
     domande: campi.filter((c) => !c.hidden).map((c) => ({ nome: c.name, etichetta: c.label, obbligatoria: c.required })),
     iscritti: iscritti ? iscritti.quanti : null,
     iscritti_almeno: iscritti ? iscritti.troncato : false,
@@ -332,6 +404,11 @@ export async function POST(req: NextRequest) {
     nome?: string;
     dopo_invio?: string;
     bottone?: string;
+    colore_pulsante?: string;
+    colore_testo_pulsante?: string;
+    colore_etichette?: string;
+    allineamento_pulsante?: string;
+    carattere?: string;
     telefono?: boolean;
     privacy?: boolean;
   };
@@ -417,7 +494,7 @@ export async function POST(req: NextRequest) {
       renderRawHtml: false,
       theme: "default_style",
       submitButtonText: (corpo.bottone ?? "").trim() || "Invia",
-      style: {},
+      style: stileDa(corpo),
       cssClass: ""
     },
     legalConsentOptions: corpo.privacy === false ? { type: "none" } : CONSENSO
@@ -440,6 +517,11 @@ export async function PATCH(req: NextRequest) {
     id?: string;
     dopo_invio?: string;
     bottone?: string;
+    colore_pulsante?: string;
+    colore_testo_pulsante?: string;
+    colore_etichette?: string;
+    allineamento_pulsante?: string;
+    carattere?: string;
     nome?: string;
     produzione?: boolean;
   };
@@ -523,6 +605,17 @@ export async function PATCH(req: NextRequest) {
     }
     if ((corpo.bottone ?? "").trim()) {
       patch.displayOptions = { ...m.displayOptions, submitButtonText: (corpo.bottone ?? "").trim() };
+    }
+    // L'ASPETTO SI SOVRAPPONE, NON SI SOSTITUISCE. HubSpot riscrive tutto il
+    // blocco `style` con quello che gli arriva: mandare solo il colore nuovo
+    // cancellerebbe gli altri, che nessuno ha chiesto di cambiare.
+    const stile = stileDa(corpo);
+    if (Object.keys(stile).length) {
+      const gia = (patch.displayOptions ?? m.displayOptions ?? {}) as Record<string, unknown>;
+      patch.displayOptions = {
+        ...gia,
+        style: { ...((m.displayOptions?.style ?? {}) as Record<string, string>), ...stile }
+      };
     }
     if (!Object.keys(patch).length) {
       return NextResponse.json({ errore: "niente da cambiare" }, { status: 400 });

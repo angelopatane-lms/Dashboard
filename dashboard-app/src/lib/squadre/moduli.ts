@@ -29,7 +29,10 @@ export type Modulo = {
   configuration?: Record<string, unknown> & {
     postSubmitAction?: { type: string; value?: string };
   };
-  displayOptions?: Record<string, unknown> & { submitButtonText?: string };
+  displayOptions?: Record<string, unknown> & {
+    submitButtonText?: string;
+    style?: Record<string, string>;
+  };
 };
 
 export async function hs<T>(metodo: string, percorso: string, corpo?: unknown): Promise<T> {
