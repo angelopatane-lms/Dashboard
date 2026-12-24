@@ -97,16 +97,51 @@ function nomeCompleto(prefisso: string, richiesto: string): string {
  * sono. Il conteggio per periodo, quello che riempie la colonna Volume, sta
  * nella libreria comune ed e' un'altra cosa.
  */
+/*
+ * QUANTI SI SONO ISCRITTI, DALL'INIZIO.
+ *
+ * HubSpot risponde cinquanta compilazioni per volta, quindi per avere il
+ * numero vero si chiede pagina dopo pagina finche' non finiscono. Un tetto
+ * c'e' lo stesso, perche' una pagina non puo' restare appesa a un modulo che
+ * ha raccolto decine di migliaia di iscritti: oltre quel punto scriviamo
+ * "5.000+" invece di un numero sbagliato.
+ *
+ * Il conto si tiene da parte per qualche minuto. Non per avarizia di
+ * chiamate: senza, ogni apertura della pagina rifarebbe tutte le pagine di
+ * tutti i moduli, e l'attesa la vedrebbe chi guarda.
+ */
+const PAGINE_MAX = 100;            // 100 x 50 = 5.000 compilazioni
+const ISCRITTI_MS = 5 * 60 * 1000;
+const contati = new Map<string, { quanti: number; troncato: boolean; quando: number }>();
+
 async function iscrittiDi(id: string): Promise<{ quanti: number; troncato: boolean }> {
+  const gia = contati.get(id);
+  if (gia && Date.now() - gia.quando < ISCRITTI_MS) {
+    return { quanti: gia.quanti, troncato: gia.troncato };
+  }
   try {
-    const d = await hs<{ results?: unknown[] }>(
-      "GET",
-      `/form-integrations/v1/submissions/forms/${encodeURIComponent(id)}?limit=50`
-    );
-    const quanti = (d.results ?? []).length;
-    return { quanti, troncato: quanti >= 50 };
+    let quanti = 0;
+    let after: string | undefined;
+    let pagine = 0;
+    let troncato = false;
+    for (;;) {
+      const d = await hs<{ results?: unknown[]; paging?: { next?: { after?: string } } }>(
+        "GET",
+        `/form-integrations/v1/submissions/forms/${encodeURIComponent(id)}?limit=50` +
+          (after ? `&after=${encodeURIComponent(after)}` : "")
+      );
+      quanti += (d.results ?? []).length;
+      after = d.paging?.next?.after;
+      pagine += 1;
+      if (!after) break;
+      if (pagine >= PAGINE_MAX) { troncato = true; break; }
+    }
+    contati.set(id, { quanti, troncato, quando: Date.now() });
+    return { quanti, troncato };
   } catch (e) {
     console.error("[squadre/moduli] iscritti", e instanceof Error ? e.message : String(e));
+    // Un numero vecchio e' meglio di uno zero inventato.
+    if (gia) return { quanti: gia.quanti, troncato: gia.troncato };
     return { quanti: 0, troncato: false };
   }
 }
