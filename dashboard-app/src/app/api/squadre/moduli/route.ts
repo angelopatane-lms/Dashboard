@@ -300,6 +300,95 @@ function campo(
 }
 
 /**
+ * LE DOMANDE DI QUALIFICA, E PERCHE' SONO UNA LISTA CHIUSA.
+ *
+ * Il fornitore sceglie quali chiedere e con che parole, ma non quali esistono:
+ * ogni domanda e' una proprieta' del contatto, e le proprieta' hanno un tetto
+ * (mille per oggetto, i contatti ci sono arrivati a dicembre 2026). Se da qui
+ * si potessero inventare domande nuove, ogni campagna ne brucerebbe sei.
+ *
+ * COSA SI CAMBIA E COSA NO. Si cambia quali domande il modulo chiede e con che
+ * parole le chiede: due cose che vivono dentro il modulo. Le risposte possibili
+ * no - quelle stanno sulla proprieta', valgono per tutti i moduli insieme e
+ * riguardano anche i contatti gia' raccolti, quindi si cambiano in HubSpot.
+ *
+ * TOGLIERE UNA DOMANDA NON CANCELLA LE RISPOSTE, esattamente come per il
+ * telefono: il campo sparisce dal modulo, chi aveva risposto tiene la sua
+ * risposta sulla scheda, e il codice incollato sulla landing resta quello.
+ */
+const DOMANDE: Array<{ nome: string; tipo: string; testo: string; obbligatoria?: boolean }> = [
+  { nome: "mmp_ruolo", tipo: "dropdown", testo: "Ruolo" },
+  { nome: "mmp_tipo_attivita", tipo: "dropdown", testo: "Che tipo di attività hai?" },
+  { nome: "mmp_anni_attivita", tipo: "dropdown", testo: "Da quanto tempo è aperta?" },
+  { nome: "mmp_persone", tipo: "dropdown", testo: "Quante persone lavorano con te?" },
+  { nome: "mmp_fatturato", tipo: "dropdown", testo: "Quanto fattura la tua attività in un anno?" },
+  // UNA SOLA FACOLTATIVA: questa e' a scelta multipla, e obbligatoria
+  // costringerebbe a dichiarare almeno un problema per poter mandare il modulo.
+  { nome: "mmp_problemi", tipo: "multiple_checkboxes", testo: "Qual è oggi il problema più grande? (anche più di uno)", obbligatoria: false }
+];
+
+/**
+ * LE RISPOSTE POSSIBILI SI COPIANO NEL MODULO, NON SI EREDITANO.
+ *
+ * Sembra che basti dire a HubSpot "questo campo e' la proprieta' mmp_ruolo" e
+ * che il menu si riempia da solo con le opzioni della proprieta'. Non succede:
+ * misurato il 25 dicembre 2026, un campo creato senza `options` esce con zero
+ * opzioni anche nel JSON che il modulo serve al browser. Con il campo per di
+ * piu' obbligatorio, il risultato e' un modulo che NESSUNO puo' mandare: un
+ * menu vuoto da cui bisogna per forza scegliere qualcosa.
+ *
+ * Quindi le opzioni si leggono dalla proprieta' e si copiano dentro il campo.
+ * `displayOrder` non e' facoltativo: senza, l'API risponde 400 "Enum type must
+ * be one of: [displayOrder]".
+ *
+ * La copia e' una fotografia: se un domani le opzioni di una proprieta'
+ * cambiano in HubSpot, i moduli gia' creati restano con le vecchie finche'
+ * non si tocca quella domanda dalla scheda.
+ */
+type Opzione = { label: string; value: string; displayOrder: number };
+
+async function opzioniDelleDomande(nomi: string[]): Promise<Record<string, Opzione[]>> {
+  const mappa: Record<string, Opzione[]> = {};
+  await Promise.all(
+    nomi.map(async (nome) => {
+      const p = await hs<{ options?: Array<{ label: string; value: string }> }>(
+        "GET",
+        `/crm/v3/properties/contacts/${encodeURIComponent(nome)}`
+      );
+      mappa[nome] = (p.options ?? []).map((o, i) => ({ label: o.label, value: o.value, displayOrder: i }));
+    })
+  );
+  return mappa;
+}
+
+/** Il campo di una domanda, con dentro le sue risposte possibili. */
+function campoDomanda(
+  d: (typeof DOMANDE)[number],
+  testo: string,
+  opzioni: Record<string, Opzione[]>
+): Campo {
+  return {
+    ...campo(d.nome, d.tipo, testo, d.obbligatoria !== false),
+    options: opzioni[d.nome] ?? [],
+    // `validation` di `campo()` riguarda le email: su un menu non ha senso e
+    // HubSpot la rimanda indietro con le opzioni svuotate.
+    validation: undefined
+  };
+}
+
+/**
+ * IL TESTO DI UNA DOMANDA. Finisce dentro il modulo di HubSpot, quindi di qui
+ * non entra markup: niente angolari, una riga sola, e un tetto di lunghezza
+ * perche' un'etichetta lunga sfonda il riquadro sulla landing.
+ */
+function testoDomanda(valore: unknown): string | null {
+  if (typeof valore !== "string") return null;
+  const pulito = valore.replace(/\s+/g, " ").trim();
+  if (!pulito || pulito.length > 120 || /[<>]/.test(pulito)) return null;
+  return pulito;
+}
+
+/**
  * L'ASPETTO DEL MODULO: i colori che HubSpot lascia cambiare.
  *
  * Il modulo vive dentro la landing del fornitore, e con i colori di serie di
@@ -394,8 +483,9 @@ function inChiaro(m: Modulo, iscritti?: { quanti: number; troncato: boolean }) {
     allineamento_pulsante: m.displayOptions?.style?.submitAlignment ?? null,
     carattere: carattereCorto(m.displayOptions?.style?.fontFamily),
     domande: campi.filter((c) => !c.hidden).map((c) => ({ nome: c.name, etichetta: c.label, obbligatoria: c.required })),
-    // Le due scelte che si fanno alla nascita e che ora si possono rifare.
+    // Le scelte che si fanno alla nascita e che ora si possono rifare.
     telefono: campi.some((c) => c.name === "phone"),
+    azienda: campi.some((c) => c.name === "company"),
     privacy: (m.legalConsentOptions?.type ?? "") !== "none",
     iscritti: iscritti ? iscritti.quanti : null,
     iscritti_almeno: iscritti ? iscritti.troncato : false,
@@ -453,7 +543,10 @@ export async function POST(req: NextRequest) {
     allineamento_pulsante?: string;
     carattere?: string;
     telefono?: boolean;
+    azienda?: boolean;
     privacy?: boolean;
+    domande?: string[];
+    testi?: Record<string, string>;
   };
   try {
     corpo = await req.json();
@@ -495,6 +588,44 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ errore: "l'indirizzo dopo l'invio deve cominciare con https://" }, { status: 400 });
   }
 
+  // LE DOMANDE DI QUALIFICA SI SCELGONO GIA' ALLA NASCITA, e si cambiano
+  // anche dopo dalla scheda: qui si controlla solo che siano di quelle che
+  // esistono e che il testo sia presentabile, perche' un modulo nato storto
+  // si raddrizza solo rifacendolo.
+  const scelte = Array.isArray(corpo.domande) ? corpo.domande : [];
+  for (const n of [...scelte, ...Object.keys(corpo.testi ?? {})]) {
+    if (!DOMANDE.some((d) => d.nome === n)) {
+      return NextResponse.json({ errore: `la domanda "${n}" non esiste` }, { status: 400 });
+    }
+  }
+  for (const v of Object.values(corpo.testi ?? {})) {
+    if (!testoDomanda(v)) {
+      return NextResponse.json(
+        { errore: "il testo di una domanda e' una riga sola, senza < >, al massimo 120 caratteri" },
+        { status: 400 }
+      );
+    }
+  }
+  const daCreare = DOMANDE.filter((d) => scelte.includes(d.nome));
+  let opzioni: Record<string, Opzione[]> = {};
+  if (daCreare.length) {
+    try {
+      opzioni = await opzioniDelleDomande(daCreare.map((d) => d.nome));
+    } catch (e) {
+      return errore(e);
+    }
+    const vuote = daCreare.filter((d) => !(opzioni[d.nome] ?? []).length);
+    if (vuote.length) {
+      return NextResponse.json(
+        { errore: `queste domande non hanno risposte possibili su HubSpot: ${vuote.map((d) => d.nome).join(", ")}` },
+        { status: 409 }
+      );
+    }
+  }
+  const gruppiDomande = daCreare.map((d) =>
+    gruppo([campoDomanda(d, testoDomanda(corpo.testi?.[d.nome]) ?? d.testo, opzioni)])
+  );
+
   const ora = new Date().toISOString();
   const nuovo = {
     name: nome,
@@ -508,6 +639,12 @@ export async function POST(req: NextRequest) {
       gruppo([campo("firstname", "single_line_text", "Nome"), campo("lastname", "single_line_text", "Cognome")]),
       gruppo([campo("email", "email", "Email")]),
       ...(corpo.telefono === false ? [] : [gruppo([campo("phone", "phone", "Telefono")])]),
+      // IL NOME DELL'AZIENDA e' l'unico dato di sempre che non si chiede
+      // sempre: `company` e' una proprieta' di serie di HubSpot, non costa un
+      // posto nel tetto delle mille, ma ha senso solo dove si parla a chi
+      // un'attivita' ce l'ha gia'. Quindi spento se nessuno lo chiede.
+      ...(corpo.azienda === true ? [gruppo([campo("company", "single_line_text", "Nome dell’azienda")])] : []),
+      ...gruppiDomande,
       gruppo([
         // I TRE NASCOSTI DEI NOSTRI MODULI. Sugli ultimi 40 creati:
         // `referral` 28 volte, `id_campagna_refresh` 27, `id_campagna` 16.
@@ -567,7 +704,10 @@ export async function PATCH(req: NextRequest) {
     nome?: string;
     produzione?: boolean;
     telefono?: boolean;
+    azienda?: boolean;
     privacy?: boolean;
+    domande?: string[];
+    testi?: Record<string, string>;
   };
   try {
     corpo = await req.json();
@@ -661,6 +801,100 @@ export async function PATCH(req: NextRequest) {
           .map((g) => ({ ...g, fields: (g.fields ?? []).filter((c) => c.name !== "phone") }))
           .filter((g) => (g.fields ?? []).length > 0);
       }
+    }
+
+    // IL NOME DELL'AZIENDA: stessa storia del telefono. Si mette dopo il
+    // telefono dove c'e', altrimenti dopo l'email.
+    if (typeof corpo.azienda === "boolean") {
+      const base = ((patch.fieldGroups as Modulo["fieldGroups"]) ?? m.fieldGroups ?? []);
+      const gia = base.some((g) => (g.fields ?? []).some((c) => c.name === "company"));
+      if (corpo.azienda && !gia) {
+        const dopoTel = base.findIndex((g) => (g.fields ?? []).some((c) => c.name === "phone"));
+        const dopoEmail = base.findIndex((g) => (g.fields ?? []).some((c) => c.name === "email"));
+        const dove = dopoTel >= 0 ? dopoTel : dopoEmail;
+        const nuovi = [...base];
+        nuovi.splice(dove < 0 ? nuovi.length : dove + 1, 0, gruppo([campo("company", "single_line_text", "Nome dell’azienda")]));
+        patch.fieldGroups = nuovi;
+      } else if (!corpo.azienda && gia) {
+        patch.fieldGroups = base
+          .map((g) => ({ ...g, fields: (g.fields ?? []).filter((c) => c.name !== "company") }))
+          .filter((g) => (g.fields ?? []).length > 0);
+      }
+    }
+
+    // LE DOMANDE DI QUALIFICA: quali chiedere, e con che parole.
+    if (Array.isArray(corpo.domande) || corpo.testi) {
+      const base = (patch.fieldGroups as Modulo["fieldGroups"]) ?? m.fieldGroups ?? [];
+      let gruppi = base.map((g) => ({ ...g, fields: [...(g.fields ?? [])] }));
+
+      // IL TESTO si riscrive dove la domanda c'e' gia'.
+      if (corpo.testi) {
+        for (const [nome, valore] of Object.entries(corpo.testi)) {
+          if (!DOMANDE.some((d) => d.nome === nome)) {
+            return NextResponse.json({ errore: `la domanda "${nome}" non esiste` }, { status: 400 });
+          }
+          const testo = testoDomanda(valore);
+          if (!testo) {
+            return NextResponse.json(
+              { errore: "il testo di una domanda e' una riga sola, senza < >, al massimo 120 caratteri" },
+              { status: 400 }
+            );
+          }
+          gruppi = gruppi.map((g) => ({
+            ...g,
+            fields: (g.fields ?? []).map((c) => (c.name === nome ? { ...c, label: testo } : c))
+          }));
+        }
+      }
+
+      // QUALI CHIEDERE: l'elenco che arriva e' quello che resta.
+      if (Array.isArray(corpo.domande)) {
+        const volute = corpo.domande;
+        for (const n of volute) {
+          if (!DOMANDE.some((d) => d.nome === n)) {
+            return NextResponse.json({ errore: `la domanda "${n}" non esiste` }, { status: 400 });
+          }
+        }
+        gruppi = gruppi
+          .map((g) => ({
+            ...g,
+            fields: (g.fields ?? []).filter(
+              (c) => !DOMANDE.some((d) => d.nome === c.name) || volute.includes(c.name)
+            )
+          }))
+          .filter((g) => (g.fields ?? []).length > 0);
+        const presenti = gruppi.flatMap((g) => g.fields ?? []).map((c) => c.name);
+        const daMettere = DOMANDE.filter((d) => volute.includes(d.nome) && !presenti.includes(d.nome));
+        if (daMettere.length) {
+          const opzioni = await opzioniDelleDomande(daMettere.map((d) => d.nome));
+          const vuote = daMettere.filter((d) => !(opzioni[d.nome] ?? []).length);
+          if (vuote.length) {
+            return NextResponse.json(
+              { errore: `queste domande non hanno risposte possibili su HubSpot: ${vuote.map((d) => d.nome).join(", ")}` },
+              { status: 409 }
+            );
+          }
+          gruppi.push(
+            ...daMettere.map((d) =>
+              gruppo([campoDomanda(d, testoDomanda(corpo.testi?.[d.nome]) ?? d.testo, opzioni)])
+            )
+          );
+        }
+
+        // L'ORDINE E' SEMPRE QUELLO DELLA LISTA. Senza questo, una domanda
+        // tolta e rimessa finirebbe in fondo, dopo le altre: il modulo
+        // chiederebbe il fatturato dopo i problemi solo perche' qualcuno ha
+        // tolto la spunta e l'ha rimessa. I dati di sempre restano in testa e
+        // i campi nascosti in coda, dove il modulo li vuole.
+        const nascosti = gruppi.filter((g) => (g.fields ?? []).length > 0 && (g.fields ?? []).every((c) => c.hidden));
+        const quale = (g: (typeof gruppi)[number]) =>
+          DOMANDE.findIndex((d) => (g.fields ?? []).some((c) => c.name === d.nome));
+        const diQualifica = gruppi.filter((g) => !nascosti.includes(g) && quale(g) >= 0);
+        const sempre = gruppi.filter((g) => !nascosti.includes(g) && !diQualifica.includes(g));
+        diQualifica.sort((x, y) => quale(x) - quale(y));
+        gruppi = [...sempre, ...diQualifica, ...nascosti];
+      }
+      patch.fieldGroups = gruppi;
     }
 
     // LE CASELLE DEL CONSENSO sono un blocco solo: o c'e' quello nostro, con

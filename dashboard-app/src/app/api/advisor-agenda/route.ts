@@ -111,6 +111,35 @@ export type EventoAgenda = {
   inizio: string;
   fine: string;
   tipo: TipoEvento;
+  /**
+   * CHI HA FISSATO L'APPUNTAMENTO, per nome.
+   *
+   * Viene dalla proprieta' `setter` della trattativa nata da questa riunione -
+   * la stessa che l'aggancio dei quindici minuti trova gia' per sapere chi la
+   * consulenza l'ha tenuta davvero. Manca quando quella trattativa non c'e',
+   * quando il campo e' vuoto, o quando l'id non e' fra i proprietari.
+   *
+   * SUI BOOM E SULLE TRATTATIVE IL CAMPO E' UN ID, non un nome: un filtro
+   * scritto "Asia" torna zero. Qui si traduce con la stessa tabella dei
+   * proprietari che da' il nome all'advisor.
+   */
+  setter?: string;
+  /**
+   * LA TRATTATIVA NATA DA QUESTA RIUNIONE, quando si e' trovata.
+   *
+   * E' la stessa che l'aggancio dei quindici minuti usa per il setter e per
+   * sapere chi la consulenza l'ha tenuta davvero. Serve a chi legge questa
+   * rotta per risalire allo stato della pratica senza rifare l'aggancio.
+   */
+  dealId?: string;
+  /**
+   * IL CONTATTO DELLA RIUNIONE, per id.
+   *
+   * Riserva per chi deve ritrovare la pratica quando `dealId` manca: la
+   * trattativa si aggancia per creazione entro quindici minuti dalla
+   * riunione, e un appuntamento messo a mano quella finestra non la rispetta.
+   */
+  contattoId?: string;
   /** Presente solo per gli appuntamenti di cui esiste l'analisi della call. */
   analisi?: AnalisiCall;
   /**
@@ -776,10 +805,26 @@ async function gestoriEffettivi(
   token: string,
   riunioni: Array<{ id: string; creata: number; proprietario: string }>,
   contatti: Map<string, number[]>
-): Promise<Map<string, string>> {
+): Promise<{
+  gestori: Map<string, string>;
+  setter: Map<string, string>;
+  deal: Map<string, string>;
+}> {
   const out = new Map<string, string>();
+  /*
+   * IL SETTER VIENE DALLA STESSA TRATTATIVA, e per questo sta qui dentro.
+   *
+   * E' gia' stata trovata: e' quella nata entro quindici minuti dalla
+   * riunione. Cercarla una seconda volta per conto del setter vorrebbe dire
+   * ripetere due giri di lettura su HubSpot e rischiare che le due risposte
+   * scelgano trattative diverse per lo stesso appuntamento.
+   */
+  const setter = new Map<string, string>();
+  /** Riunione -> trattativa scelta. Chi legge ci risale sopra senza rifare il conto. */
+  const deal = new Map<string, string>();
+  const vuoto = { gestori: out, setter, deal };
   const idContatti = Array.from(new Set(Array.from(contatti.values()).flat().map(String)));
-  if (!idContatti.length) return out;
+  if (!idContatti.length) return vuoto;
 
   const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
   const trattativeDi = new Map<string, string[]>();
@@ -789,7 +834,7 @@ async function gestoriEffettivi(
       headers,
       body: JSON.stringify({ inputs: idContatti.slice(i, i + 100).map((id) => ({ id })) })
     });
-    if (!res.ok) return out;
+    if (!res.ok) return vuoto;
     const data = await res.json();
     for (const r of data.results ?? []) {
       const lista = (r.to ?? []).map((x: { toObjectId: string | number }) => String(x.toObjectId));
@@ -798,21 +843,22 @@ async function gestoriEffettivi(
   }
 
   const idTrattative = Array.from(new Set(Array.from(trattativeDi.values()).flat()));
-  const dati = new Map<string, { owner: string; creata: number }>();
+  const dati = new Map<string, { owner: string; setter: string; creata: number }>();
   for (let i = 0; i < idTrattative.length; i += 100) {
     const res = await fetch(`${HUBSPOT_API}/crm/v3/objects/deals/batch/read`, {
       method: "POST",
       headers,
       body: JSON.stringify({
-        properties: ["hubspot_owner_id", "createdate"],
+        properties: ["hubspot_owner_id", "setter", "createdate"],
         inputs: idTrattative.slice(i, i + 100).map((id) => ({ id }))
       })
     });
-    if (!res.ok) return out;
+    if (!res.ok) return vuoto;
     const data = await res.json();
     for (const r of data.results ?? []) {
       dati.set(String(r.id), {
         owner: String(r.properties?.hubspot_owner_id ?? "").trim(),
+        setter: String(r.properties?.setter ?? "").trim(),
         creata: Date.parse(r.properties?.createdate ?? "")
       });
     }
@@ -820,22 +866,30 @@ async function gestoriEffettivi(
 
   const QUINDICI_MINUTI = 15 * 60 * 1000;
   for (const r of riunioni) {
-    if (!Number.isFinite(r.creata) || !r.proprietario) continue;
+    if (!Number.isFinite(r.creata)) continue;
     const suoi = (contatti.get(r.id) ?? []).map(String);
-    let migliore: { scarto: number; owner: string } | null = null;
+    let migliore: { scarto: number; owner: string; setter: string; id: string } | null = null;
     for (const c of suoi) {
       for (const idT of trattativeDi.get(c) ?? []) {
         const d = dati.get(idT);
         if (!d || !Number.isFinite(d.creata) || !d.owner) continue;
         const scarto = Math.abs(d.creata - r.creata);
         if (scarto <= QUINDICI_MINUTI && (!migliore || scarto < migliore.scarto)) {
-          migliore = { scarto, owner: d.owner };
+          migliore = { scarto, owner: d.owner, setter: d.setter, id: idT };
         }
       }
     }
-    if (migliore && migliore.owner !== r.proprietario) out.set(r.id, migliore.owner);
+    if (!migliore) continue;
+    /*
+     * IL GESTORE SI SCRIVE SOLO SE CAMBIA - e solo per le riunioni che un
+     * proprietario ce l'hanno, com'era prima - mentre il setter si scrive
+     * sempre che ci sia: non sostituisce niente, e' una colonna in piu'.
+     */
+    if (r.proprietario && migliore.owner !== r.proprietario) out.set(r.id, migliore.owner);
+    if (migliore.setter) setter.set(r.id, migliore.setter);
+    deal.set(r.id, migliore.id);
   }
-  return out;
+  return { gestori: out, setter, deal };
 }
 
 /**
@@ -2009,7 +2063,7 @@ export async function GET(req: NextRequest) {
     // L'analisi si chiede dopo, perche' serve sapere prima chi sono i contatti
     // di giornata. Se non risponde, l'agenda resta quella di sempre: le schede
     // non si aprono, ma nessun appuntamento sparisce.
-    const gestori = await gestoriEffettivi(
+    const { gestori, setter: setterDellaRiunione, deal: trattativaDellaRiunione } = await gestoriEffettivi(
       token,
       grezzi.map((r) => ({
         id: r.id,
@@ -2019,7 +2073,11 @@ export async function GET(req: NextRequest) {
       contatti
     ).catch((err) => {
       console.error("[advisor-agenda] gestori effettivi", err instanceof Error ? err.message : err);
-      return new Map<string, string>();
+      return {
+        gestori: new Map<string, string>(),
+        setter: new Map<string, string>(),
+        deal: new Map<string, string>()
+      };
     });
 
     const diGiornata = Array.from(new Set(Array.from(contatti.values()).flat()));
@@ -2072,6 +2130,13 @@ export async function GET(req: NextRequest) {
         continue;
       }
       const prenotatoPer = nomeEffettivo && nomeEffettivo !== nomePrenotato ? nomePrenotato : "";
+
+      // CHI HA FISSATO: l'id scritto sulla trattativa, letto nella stessa
+      // tabella che da' il nome all'advisor. Se non e' fra i proprietari -
+      // qualcuno che non lavora piu' qui - la colonna resta vuota invece di
+      // mostrare un numero.
+      const idSetter = setterDellaRiunione.get(r.id) ?? "";
+      const nomeSetter = idSetter ? proprietari[idSetter] ?? "" : "";
 
       const da = oraRoma(p.hs_meeting_start_time ?? "");
       if (!da) continue;
@@ -2400,6 +2465,11 @@ export async function GET(req: NextRequest) {
         inizio: da.testo,
         fine: a ? a.testo : "",
         tipo,
+        ...(nomeSetter ? { setter: nomeSetter } : {}),
+        ...(trattativaDellaRiunione.get(r.id)
+          ? { dealId: trattativaDellaRiunione.get(r.id) }
+          : {}),
+        ...(suoiContatti.length ? { contattoId: String(suoiContatti[0]) } : {}),
         ...(analisiSua ? { analisi: analisiSua } : {}),
         ...(idTrascrizioneSua ? { trascrizione: linkTrascrizione(idTrascrizioneSua) } : {}),
         ...(prenotatoPer ? { prenotatoPer } : {}),

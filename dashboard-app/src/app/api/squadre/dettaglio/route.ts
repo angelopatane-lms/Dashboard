@@ -61,6 +61,10 @@ const HUBSPOT_API = "https://api.hubapi.com";
  * veloce: nessun giro, nessun cookie, nessun segreto in piu' da custodire.
  */
 type RigaAgenda = {
+  /** La trattativa nata da questa riunione, quando l'aggancio l'ha trovata. */
+  dealId: string | null;
+  /** Il contatto della riunione: la riserva quando la trattativa non si trova. */
+  contattoId: string | null;
   /** Null quando il nome dell'agenda non si ritrova fra i proprietari. */
   advisorId: string | null;
   advisor: string;
@@ -73,6 +77,20 @@ type RigaAgenda = {
   fineMin: number;
   /** appuntamento | svolta | no_show, per il colore della card. */
   tipo: string;
+  /** Chi ha fissato l'appuntamento, per nome. Vuoto quando non si sa. */
+  setter: string;
+  /**
+   * IL CRM HA REGISTRATO QUESTA CONSULENZA COME SVOLTA.
+   *
+   * Non e' lo stesso di `tipo: "svolta"`. L'agenda da' per tenuta una
+   * riunione anche per l'esito o per la registrazione della call; questo
+   * dice se la trattativa ha davvero fatto il passaggio di fase, cioe' se
+   * rientra nel numero del riquadro App processati.
+   *
+   * Null quando non si puo' dire: la trattativa nata da quella riunione non
+   * si e' trovata, e allora il silenzio e' piu' onesto di un "no".
+   */
+  registrata: boolean | null;
 };
 
 /**
@@ -114,7 +132,13 @@ async function agendaDelGiorno(giorno: string) {
       // Una fine mancante o al contrario non deve produrre una card alta zero:
       // meglio il quarto d'ora minimo, che almeno si vede e si clicca.
       fineMin: typeof e.fineMin === "number" && e.fineMin > e.inizioMin ? e.fineMin : e.inizioMin + 15,
-      tipo: String(e.tipo ?? "appuntamento")
+      tipo: String(e.tipo ?? "appuntamento"),
+      // Arriva gia' tradotto in nome: vedi `setter` in EventoAgenda.
+      setter: String(e.setter ?? "").trim(),
+      dealId: e.dealId ? String(e.dealId) : null,
+      contattoId: e.contattoId ? String(e.contattoId) : null,
+      // Si riempie piu' sotto, con una lettura sola sul database.
+      registrata: null
     });
   }
   return righe;
@@ -264,6 +288,51 @@ export async function GET(req: NextRequest) {
       const perNome = new Map<string, string>();
       for (const r of rows) perNome.set(chiaveNome(r.nome), r.id);
       for (const r of righe) r.advisorId = perNome.get(chiaveNome(r.advisor)) ?? null;
+    }
+
+    /*
+     * QUALI DI QUESTE CONSULENZE IL CRM LE HA DAVVERO SEGNATE.
+     *
+     * Il riquadro App processati conta le trattative il cui `svolta_ts` cade
+     * nel giorno: e' l'istante in cui l'advisor ha spostato la fase. L'agenda
+     * invece da' per tenuta anche una riunione che quel passaggio non l'ha
+     * mai avuto - esito della riunione, registrazione della call - e per
+     * questo i due numeri divergono: il 1 dicembre 2026, 10 contro 17.
+     *
+     * Con questo campo la pagina puo' mostrarle tutte e distinguerle, invece
+     * di far scegliere fra "vedo tutto il lavoro" e "vedo il numero del
+     * riquadro". Una lettura sola, sulle trattative gia' agganciate.
+     */
+    const agganciate = righe.filter((r) => r.dealId || r.contattoId);
+    if (agganciate.length) {
+      /*
+       * DUE CHIAVI, PERCHE' UNA SOLA LASCIA DEI BUCHI.
+       *
+       * La trattativa si aggancia alla riunione per creazione entro quindici
+       * minuti, e un appuntamento messo a mano quella finestra non la
+       * rispetta: il 1 dicembre 2026, sei riunioni su diciassette restavano
+       * senza. Per quelle vale il contatto - una trattativa sua, segnata
+       * svolta in questa giornata - che e' meno preciso ma risponde.
+       */
+      const { rows } = await db.query<{ deal_id: string; contact_id: string | null }>(
+        `SELECT deal_id::text AS deal_id, contact_id::text AS contact_id
+           FROM trattativa
+          WHERE (deal_id = ANY($1::bigint[]) OR contact_id = ANY($2::bigint[]))
+            AND svolta_ts >= ($3::date::timestamp AT TIME ZONE 'Europe/Rome')
+            AND svolta_ts <  (($3::date + INTERVAL '1 day')::timestamp AT TIME ZONE 'Europe/Rome')`,
+        [
+          agganciate.map((r) => r.dealId).filter(Boolean),
+          agganciate.map((r) => r.contattoId).filter(Boolean),
+          giorno
+        ]
+      );
+      const perDeal = new Set(rows.map((r) => String(r.deal_id)));
+      const perContatto = new Set(rows.map((r) => String(r.contact_id ?? "")));
+      for (const r of agganciate) {
+        r.registrata =
+          (r.dealId !== null && perDeal.has(String(r.dealId))) ||
+          (r.contattoId !== null && perContatto.has(String(r.contattoId)));
+      }
     }
 
     /*
