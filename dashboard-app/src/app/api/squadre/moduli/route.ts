@@ -316,16 +316,158 @@ function campo(
  * telefono: il campo sparisce dal modulo, chi aveva risposto tiene la sua
  * risposta sulla scheda, e il codice incollato sulla landing resta quello.
  */
-const DOMANDE: Array<{ nome: string; tipo: string; testo: string; obbligatoria?: boolean }> = [
+const DOMANDE: Array<{
+  nome: string;
+  tipo: string;
+  testo: string;
+  obbligatoria?: boolean;
+  /** Si chiede solo a chi ha dichiarato di avere un'attivita'. */
+  soloConAttivita?: boolean;
+}> = [
+  // L'ORDINE E' QUELLO IN CUI SI RAGIONA: prima chi sei (il ruolo), poi la
+  // tua attivita'. Il tipo di attivita' deve stare PRIMA delle tre che gli
+  // sono agganciate, perche' un campo si mostra solo dopo quello che lo
+  // comanda, e di seguito, perche' insieme sono un blocco solo.
   { nome: "mmp_ruolo", tipo: "dropdown", testo: "Ruolo" },
   { nome: "mmp_tipo_attivita", tipo: "dropdown", testo: "Che tipo di attività hai?" },
-  { nome: "mmp_anni_attivita", tipo: "dropdown", testo: "Da quanto tempo è aperta?" },
-  { nome: "mmp_persone", tipo: "dropdown", testo: "Quante persone lavorano con te?" },
-  { nome: "mmp_fatturato", tipo: "dropdown", testo: "Quanto fattura la tua attività in un anno?" },
+  { nome: "mmp_anni_attivita", tipo: "dropdown", testo: "Da quanto tempo è aperta?", soloConAttivita: true },
+  { nome: "mmp_persone", tipo: "dropdown", testo: "Quante persone lavorano con te?", soloConAttivita: true },
+  { nome: "mmp_fatturato", tipo: "dropdown", testo: "Quanto fattura la tua attività in un anno?", soloConAttivita: true },
   // UNA SOLA FACOLTATIVA: questa e' a scelta multipla, e obbligatoria
-  // costringerebbe a dichiarare almeno un problema per poter mandare il modulo.
+  // costringerebbe a dichiarare almeno un problema per poter mandare il
+  // modulo. Resta a tutti, anche a chi un'attivita' non ce l'ha: le sue otto
+  // caselle parlano di un'attivita' aperta, ma essendo facoltativa chi non si
+  // riconosce in nessuna tira dritto. Mostrarne solo alcune a chi deve ancora
+  // aprire non si puo': HubSpot rifiuta lo stesso campo due volte nello
+  // stesso modulo (DUPLICATE_FIELD, misurato il 28 dicembre 2026), e le
+  // opzioni di una domanda sono una lista sola.
   { nome: "mmp_problemi", tipo: "multiple_checkboxes", testo: "Qual è oggi il problema più grande? (anche più di uno)", obbligatoria: false }
 ];
+
+/**
+ * QUELLO CHE SI CHIEDE SOLO A CHI UN'ATTIVITA' CE L'HA.
+ *
+ * Fra le risposte al tipo di attivita' c'e' "Non ho ancora un'attivita'", e a
+ * chi sceglie quella quattro campi non hanno risposta possibile: il nome
+ * dell'azienda, da quanto e' aperta, quante persone ci lavorano, quanto
+ * fattura. Obbligatori com'erano, costringevano a inventare: o un dato falso
+ * nel CRM, o il modulo abbandonato.
+ *
+ * Non sono campi come gli altri, ma CAMPI AGGANCIATI alla domanda sul tipo di
+ * attivita': HubSpot li mostra solo quando la risposta e' una delle quindici
+ * che significano "ce l'ho". La condizione va scritta in positivo - `set_any`
+ * con l'elenco dei quindici valori - perche' e' la forma che il portale
+ * accetta, la stessa gia' in uso sul modulo
+ * lms_mbe_mktg_marketing_artificiale_richiesta_informazioni.
+ *
+ * DOVE LA DOMANDA PADRE NON C'E' restano campi normali: un modulo che non
+ * chiede che attivita' hai non ha niente a cui agganciarli, e perderli in
+ * silenzio sarebbe peggio che chiederli a tutti.
+ *
+ * COME SI LAVORA QUI DENTRO: i campi agganciati vivono dentro il campo padre,
+ * non accanto. Per non dover inseguire due livelli in ogni filtro, prima si
+ * `spiana` - tutti i campi al primo livello, nell'ordine in cui si leggono -
+ * poi si fa quello che c'e' da fare, e alla fine si `annida` di nuovo.
+ */
+const SENZA_ATTIVITA = "Non ho ancora un\u2019attivit\u00e0";
+const PADRE_AZIENDA = "mmp_tipo_attivita";
+const AZIENDA = "company";
+
+type Dipendente = { dependentCondition?: unknown; dependentField?: Campo };
+type Gruppi = NonNullable<Modulo["fieldGroups"]>;
+
+/** I campi agganciati a questo, se ne ha. */
+function dipendentiDi(c: Campo): Campo[] {
+  return ((c.dependentFields as Dipendente[] | undefined) ?? [])
+    .map((d) => d?.dependentField)
+    .filter((f): f is Campo => !!f && typeof f.name === "string");
+}
+
+/** Il campo senza i suoi agganciati, e senza la chiave che li teneva. */
+function sganciato(c: Campo): Campo {
+  if (!(c.dependentFields as unknown[] | undefined)?.length) return c;
+  const { dependentFields: _via, ...resto } = c as Campo & { dependentFields?: unknown };
+  return resto;
+}
+
+/** C'e' il nome dell'azienda, da solo o agganciato? */
+function haAzienda(gruppi: Gruppi): boolean {
+  return gruppi.some((g) =>
+    (g.fields ?? []).some((c) => c.name === AZIENDA || dipendentiDi(c).some((d) => d.name === AZIENDA))
+  );
+}
+
+/** Tutti i campi al primo livello: ogni agganciato diventa un gruppo suo,
+ *  subito dopo il campo che lo comandava. */
+function spiana(gruppi: Gruppi): Gruppi {
+  const fuori: Gruppi = [];
+  for (const g of gruppi) {
+    const dentro: Campo[] = [];
+    const campi = (g.fields ?? []).map((c) => {
+      for (const d of dipendentiDi(c)) if (!dentro.some((x) => x.name === d.name)) dentro.push(d);
+      return sganciato(c);
+    });
+    fuori.push({ ...g, fields: campi });
+    for (const d of dentro) fuori.push(gruppo([d]));
+  }
+  return fuori;
+}
+
+/** Il nome dell'azienda al primo livello: dopo la domanda padre dov'e', se no
+ *  dopo il telefono. `acceso` false lo toglie e basta. */
+function sistemaAzienda(gruppi: Gruppi, acceso: boolean): Gruppi {
+  const senza = gruppi
+    .map((g) => ({ ...g, fields: (g.fields ?? []).filter((c) => c.name !== AZIENDA) }))
+    .filter((g) => (g.fields ?? []).length > 0);
+  if (!acceso) return senza;
+  const dopoPadre = senza.findIndex((g) => (g.fields ?? []).some((c) => c.name === PADRE_AZIENDA));
+  const dopoTel = senza.findIndex((g) => (g.fields ?? []).some((c) => c.name === "phone"));
+  const dopoEmail = senza.findIndex((g) => (g.fields ?? []).some((c) => c.name === "email"));
+  const dove = dopoPadre >= 0 ? dopoPadre : dopoTel >= 0 ? dopoTel : dopoEmail;
+  const nuovi = [...senza];
+  nuovi.splice(dove < 0 ? nuovi.length : dove + 1, 0, gruppo([campo(AZIENDA, "single_line_text", "Nome dell\u2019azienda")]));
+  return nuovi;
+}
+
+/** I campi che vanno chiesti solo a chi ha un'attivita' tornano dentro la
+ *  domanda che li comanda. Senza quella domanda non si tocca niente. */
+async function annida(gruppi: Gruppi): Promise<Gruppi> {
+  const piatti = spiana(gruppi);
+  const padre = piatti.flatMap((g) => g.fields ?? []).find((c) => c.name === PADRE_AZIENDA);
+  if (!padre) return piatti;
+
+  // L'ordine dei campi agganciati e' quello in cui si leggono: prima il nome
+  // dell'azienda, poi le domande nell'ordine della lista.
+  const daDentro = [
+    AZIENDA,
+    ...DOMANDE.filter((d) => d.soloConAttivita).map((d) => d.nome)
+  ];
+  const presenti = new Map<string, Campo>();
+  for (const g of piatti) for (const c of g.fields ?? []) if (daDentro.includes(c.name)) presenti.set(c.name, c);
+  if (!presenti.size) return piatti;
+
+  const opzioni = await opzioniDelleDomande([PADRE_AZIENDA]);
+  const conAttivita = (opzioni[PADRE_AZIENDA] ?? []).map((o) => o.value).filter((v) => v !== SENZA_ATTIVITA);
+  if (!conAttivita.length) {
+    throw new Error("la domanda sul tipo di attivita' non ha risposte possibili su HubSpot");
+  }
+
+  const agganciati = daDentro
+    .filter((n) => presenti.has(n))
+    .map((n) => ({
+      dependentCondition: { operator: "set_any", values: conAttivita },
+      dependentField: presenti.get(n)!
+    }));
+
+  return piatti
+    .map((g) => ({
+      ...g,
+      fields: (g.fields ?? [])
+        .filter((c) => !presenti.has(c.name))
+        .map((c) => (c.name === PADRE_AZIENDA ? { ...sganciato(c), dependentFields: agganciati } : c))
+    }))
+    .filter((g) => (g.fields ?? []).length > 0);
+}
 
 /**
  * LE RISPOSTE POSSIBILI SI COPIANO NEL MODULO, NON SI EREDITANO.
@@ -457,7 +599,13 @@ function carattereCorto(valore: string | null | undefined): string | null {
 
 /** Quello che il fornitore vede di un modulo: niente id interni di HubSpot. */
 function inChiaro(m: Modulo, iscritti?: { quanti: number; troncato: boolean }) {
-  const campi = (m.fieldGroups ?? []).flatMap((g) => g.fields ?? []);
+  // SPIANATI: un campo agganciato e' un campo che il modulo chiede, anche se
+  // vive dentro un altro. Senza spianare, "Nome dell'azienda" risulterebbe
+  // assente e la pagina mostrerebbe la casella vuota.
+  const campi = spiana(m.fieldGroups ?? []).flatMap((g) => g.fields ?? []);
+  const soloConAttivita = new Set(
+    (m.fieldGroups ?? []).flatMap((g) => (g.fields ?? []).flatMap((c) => dipendentiDi(c).map((d) => d.name)))
+  );
   const refresh = campi.find((c) => c.name === "id_campagna_refresh");
   return {
     id: m.id,
@@ -482,10 +630,16 @@ function inChiaro(m: Modulo, iscritti?: { quanti: number; troncato: boolean }) {
     colore_etichette: m.displayOptions?.style?.labelTextColor ?? null,
     allineamento_pulsante: m.displayOptions?.style?.submitAlignment ?? null,
     carattere: carattereCorto(m.displayOptions?.style?.fontFamily),
-    domande: campi.filter((c) => !c.hidden).map((c) => ({ nome: c.name, etichetta: c.label, obbligatoria: c.required })),
+    domande: campi.filter((c) => !c.hidden).map((c) => ({
+      nome: c.name,
+      etichetta: c.label,
+      obbligatoria: c.required,
+      // La pagina lo dice a chi guarda: questa non la vedono tutti.
+      condizionata: soloConAttivita.has(c.name)
+    })),
     // Le scelte che si fanno alla nascita e che ora si possono rifare.
     telefono: campi.some((c) => c.name === "phone"),
-    azienda: campi.some((c) => c.name === "company"),
+    azienda: haAzienda(m.fieldGroups ?? []),
     privacy: (m.legalConsentOptions?.type ?? "") !== "none",
     iscritti: iscritti ? iscritti.quanti : null,
     iscritti_almeno: iscritti ? iscritti.troncato : false,
@@ -627,7 +781,7 @@ export async function POST(req: NextRequest) {
   );
 
   const ora = new Date().toISOString();
-  const nuovo = {
+  const nuovo: Record<string, unknown> & { fieldGroups: Gruppi } = {
     name: nome,
     formType: "hubspot",
     // HubSpot vuole queste due anche in creazione: senza, risponde 400
@@ -643,7 +797,6 @@ export async function POST(req: NextRequest) {
       // sempre: `company` e' una proprieta' di serie di HubSpot, non costa un
       // posto nel tetto delle mille, ma ha senso solo dove si parla a chi
       // un'attivita' ce l'ha gia'. Quindi spento se nessuno lo chiede.
-      ...(corpo.azienda === true ? [gruppo([campo("company", "single_line_text", "Nome dell’azienda")])] : []),
       ...gruppiDomande,
       gruppo([
         // I TRE NASCOSTI DEI NOSTRI MODULI. Sugli ultimi 40 creati:
@@ -678,6 +831,15 @@ export async function POST(req: NextRequest) {
     },
     legalConsentOptions: corpo.privacy === false ? { type: "none" } : CONSENSO
   };
+
+  // I CAMPI CHE SI CHIEDONO SOLO A CHI HA UN'ATTIVITA' entrano dentro la loro
+  // domanda adesso, che il modulo e' completo: prima non c'era niente a cui
+  // agganciarli.
+  try {
+    nuovo.fieldGroups = await annida(sistemaAzienda(nuovo.fieldGroups, corpo.azienda === true));
+  } catch (e) {
+    return errore(e);
+  }
 
   try {
     const creato = await hs<Modulo>("POST", "/marketing/v3/forms", nuovo);
@@ -789,7 +951,7 @@ export async function PATCH(req: NextRequest) {
     // landing non cambia, e chi ha gia' compilato resta dov'e'. Togliere il
     // telefono non cancella i numeri raccolti: smette solo di chiederlo.
     if (typeof corpo.telefono === "boolean") {
-      const base = ((patch.fieldGroups as Modulo["fieldGroups"]) ?? m.fieldGroups ?? []);
+      const base = spiana((patch.fieldGroups as Modulo["fieldGroups"]) ?? m.fieldGroups ?? []);
       const gia = base.some((g) => (g.fields ?? []).some((c) => c.name === "phone"));
       if (corpo.telefono && !gia) {
         const dopoEmail = base.findIndex((g) => (g.fields ?? []).some((c) => c.name === "email"));
@@ -803,28 +965,9 @@ export async function PATCH(req: NextRequest) {
       }
     }
 
-    // IL NOME DELL'AZIENDA: stessa storia del telefono. Si mette dopo il
-    // telefono dove c'e', altrimenti dopo l'email.
-    if (typeof corpo.azienda === "boolean") {
-      const base = ((patch.fieldGroups as Modulo["fieldGroups"]) ?? m.fieldGroups ?? []);
-      const gia = base.some((g) => (g.fields ?? []).some((c) => c.name === "company"));
-      if (corpo.azienda && !gia) {
-        const dopoTel = base.findIndex((g) => (g.fields ?? []).some((c) => c.name === "phone"));
-        const dopoEmail = base.findIndex((g) => (g.fields ?? []).some((c) => c.name === "email"));
-        const dove = dopoTel >= 0 ? dopoTel : dopoEmail;
-        const nuovi = [...base];
-        nuovi.splice(dove < 0 ? nuovi.length : dove + 1, 0, gruppo([campo("company", "single_line_text", "Nome dell’azienda")]));
-        patch.fieldGroups = nuovi;
-      } else if (!corpo.azienda && gia) {
-        patch.fieldGroups = base
-          .map((g) => ({ ...g, fields: (g.fields ?? []).filter((c) => c.name !== "company") }))
-          .filter((g) => (g.fields ?? []).length > 0);
-      }
-    }
-
     // LE DOMANDE DI QUALIFICA: quali chiedere, e con che parole.
     if (Array.isArray(corpo.domande) || corpo.testi) {
-      const base = (patch.fieldGroups as Modulo["fieldGroups"]) ?? m.fieldGroups ?? [];
+      const base = spiana((patch.fieldGroups as Modulo["fieldGroups"]) ?? m.fieldGroups ?? []);
       let gruppi = base.map((g) => ({ ...g, fields: [...(g.fields ?? [])] }));
 
       // IL TESTO si riscrive dove la domanda c'e' gia'.
@@ -895,6 +1038,30 @@ export async function PATCH(req: NextRequest) {
         gruppi = [...sempre, ...diQualifica, ...nascosti];
       }
       patch.fieldGroups = gruppi;
+    }
+
+    /*
+     * L'ULTIMO PASSO SUI CAMPI, E DEV'ESSERE L'ULTIMO.
+     *
+     * Qui si decide dove sta il nome dell'azienda e si rimettono dentro la
+     * loro domanda i campi che si chiedono solo a chi un'attivita' ce l'ha.
+     * Va fatto dopo le domande, non prima: togliere o rimettere la domanda
+     * sul tipo di attivita' cambia se quei campi hanno ancora un padre, e
+     * chi l'ha toccata per ultimo decide.
+     *
+     * Si entra qui solo se i campi sono stati toccati: un PATCH di soli
+     * colori non deve riscrivere i campi del modulo.
+     */
+    if (patch.fieldGroups) {
+      const vuoleAzienda =
+        typeof corpo.azienda === "boolean" ? corpo.azienda : haAzienda(m.fieldGroups ?? []);
+      patch.fieldGroups = await annida(
+        sistemaAzienda(patch.fieldGroups as Gruppi, vuoleAzienda)
+      );
+    } else if (typeof corpo.azienda === "boolean") {
+      patch.fieldGroups = await annida(
+        sistemaAzienda(spiana(m.fieldGroups ?? []), corpo.azienda)
+      );
     }
 
     // LE CASELLE DEL CONSENSO sono un blocco solo: o c'e' quello nostro, con
