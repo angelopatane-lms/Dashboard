@@ -22,7 +22,7 @@ import {
   type Riunione
 } from "@/lib/abbinamento";
 import { leggiFrasi, leggiNomiCitati, leggiTrascrizioni, leggiVoci, linkTrascrizione } from "@/lib/fireflies";
-import { gettoneTrascrizione } from "@/lib/gettoneTrascrizione";
+import { gettoneAudio, gettoneTrascrizione, scadenzaAudio } from "@/lib/gettoneTrascrizione";
 import { stanzaDaProprieta as stanzaDa } from "@/lib/stanza";
 
 const HUBSPOT = "https://api.hubapi.com";
@@ -70,6 +70,33 @@ function indirizzoTrascrizione(id: string): string {
   if (!segreto) return linkTrascrizione(id);
   const base = process.env.APP_URL ?? "https://dashboard-smoky-eight-94.vercel.app";
   return `${base}/api/trascrizione/${id}.docx?t=${gettoneTrascrizione(id, segreto)}`;
+}
+
+/**
+ * L'indirizzo dell'audio: nostro, non quello firmato dal CDN di Fireflies.
+ *
+ * PERCHE'. Quello di Fireflies porta dentro una scadenza sua, di pochi giorni:
+ * il 29 dicembre 2026 i tre collegamenti piu' recenti sul CRM erano scaduti
+ * l'8 e il 13 novembre e il 18 dicembre, e quello che Fireflies dava in quel
+ * momento scadeva il 1 gennaio. Scriverlo sul contatto vuol dire scrivere un
+ * collegamento che fra pochi giorni non apre niente, e riscriverlo a ogni giro
+ * per tenerlo vivo - cioe' fare ogni notte un lavoro che serve solo a chi
+ * clicca, e solo nel momento in cui clicca.
+ *
+ * Il nostro indirizzo non contiene nessuna firma di Fireflies: l'audio vero lo
+ * chiede /api/audio/[id] quando qualcuno clicca. Quindi il valore qui sotto e'
+ * SEMPRE LO STESSO per la stessa consulenza - stesso identificativo, stessa
+ * scadenza - e il confronto piu' in basso lo lascia invariato per sempre: si
+ * scrive una volta e poi nessun giro lo tocca piu'.
+ */
+function indirizzoAudio(id: string, inizio: number): string | null {
+  const segreto = process.env.FIREFLIES_WEBHOOK_SECRET;
+  // Senza segreto non si firma, e un indirizzo non firmato qui non apre
+  // niente: meglio non scrivere l'audio che scriverne uno che da' 401.
+  if (!segreto) return null;
+  const base = process.env.APP_URL ?? "https://dashboard-smoky-eight-94.vercel.app";
+  const fino = scadenzaAudio(inizio);
+  return `${base}/api/audio/${id}.mp3?f=${fino}&t=${gettoneAudio(id, fino, segreto)}`;
 }
 
 export type EsitoSync = {
@@ -1115,7 +1142,12 @@ async function recuperaPerNome(opzioni: {
       const proprieta: Record<string, string> = {
         link_trascrizione_fireflies: `${indirizzo} [${quando}]`
       };
-      const audio = audioDi.get(x.registrazione.id);
+      // L'AUDIO NON ARRIVA PIU' DA audioDi. Quella mappa porta l'indirizzo
+      // firmato dal CDN, che scade in pochi giorni; qui si scrive il nostro,
+      // che non scade perche' l'audio vero lo chiede l'endpoint al momento del
+      // clic. Resta un solo valore possibile per consulenza, quindi dal
+      // secondo giro in poi il confronto qui sotto non trova niente da fare.
+      const audio = indirizzoAudio(x.registrazione.id, x.riunione.inizio);
       if (audio) proprieta.link_audio_fireflies = `${audio} [${quando}]`;
 
       const daScrivere = Object.fromEntries(

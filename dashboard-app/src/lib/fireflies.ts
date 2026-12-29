@@ -191,3 +191,21 @@ export async function leggiFrasi(
  * invece non scade, e si ricava dall'identificativo della trascrizione.
  */
 export const linkTrascrizione = (id: string): string => `https://app.fireflies.ai/view/${id}`;
+
+/**
+ * L'indirizzo dell'audio di una registrazione, chiesto adesso.
+ *
+ * NON SI SALVA DA NESSUNA PARTE. Fireflies lo firma con una scadenza sua -
+ * quello chiesto il 29 dicembre 2026 scadeva il 1 gennaio - quindi conservarlo
+ * vuol dire conservare un indirizzo che fra pochi giorni non apre niente. Si
+ * chiede quando serve davvero, cioe' quando qualcuno clicca, e si consegna
+ * subito a chi ha cliccato.
+ */
+export async function leggiAudio(chiave: string, id: string): Promise<string | null> {
+  const dati = await interroga<{ transcript: { audio_url: string | null } | null }>(
+    chiave,
+    `{ transcript(id: "${id}") { audio_url } }`
+  );
+  const u = String(dati?.transcript?.audio_url ?? "").trim();
+  return u || null;
+}
