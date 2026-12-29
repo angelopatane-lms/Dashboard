@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { gettoneAudio, scadenzaAudio } from "@/lib/gettoneTrascrizione";
+import { GIORNI_AUDIO, gettoneAudio, scadenzaAudio } from "@/lib/gettoneTrascrizione";
 
 export const dynamic = "force-dynamic";
 export const fetchCache = "force-no-store";
@@ -42,7 +42,7 @@ export async function GET(req: NextRequest) {
   const scrivi = req.nextUrl.searchParams.get("prova") !== "1";
   const max = Number(req.nextUrl.searchParams.get("max")) || 100000;
 
-  const conta = { visti: 0, gia: 0, riscritti: 0, senzaId: 0, senzaData: 0, falliti: 0 };
+  const conta = { visti: 0, gia: 0, riscritti: 0, scadute: 0, senzaId: 0, senzaData: 0, falliti: 0 };
   const esempi: string[] = [];
   const daScrivere: Array<{ id: string; properties: Record<string, string> }> = [];
 
@@ -97,6 +97,18 @@ export async function GET(req: NextRequest) {
       const istante = data ? Date.parse(data) : NaN;
       if (!Number.isFinite(istante)) {
         conta.senzaData++;
+        continue;
+      }
+
+      // OLTRE I NOVANTA GIORNI NON SI RISCRIVE. La registrazione non si
+      // recupera comunque: l'indirizzo nuovo nascerebbe gia' scaduto, e
+      // l'unica differenza sarebbe un messaggio piu' chiaro al posto
+      // dell'errore del CDN. Non vale una scrittura su millecinquecento
+      // contatti, che tocca la data di ultima modifica di tutti e fa reagire
+      // qualunque automazione guardi questo campo. La trascrizione resta
+      // comunque, quindi di quella consulenza non si perde niente.
+      if (Date.now() - istante > GIORNI_AUDIO * 86400000) {
+        conta.scadute++;
         continue;
       }
 
