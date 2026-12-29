@@ -63,6 +63,11 @@ function eScaricabile(valore: string | undefined | null): boolean {
   return /\/api\/trascrizione\/[0-9A-Z]+\.docx/i.test(String(valore ?? ""));
 }
 
+/** L'audio e' gia' il nostro, quello che non scade. Vedi indirizzoAudio. */
+function eAudioNostro(valore: string | undefined | null): boolean {
+  return /\/api\/audio\/[0-9A-Z]+\.mp3/i.test(String(valore ?? ""));
+}
+
 function indirizzoTrascrizione(id: string): string {
   const segreto = process.env.FIREFLIES_WEBHOOK_SECRET;
   // Senza segreto non si puo' firmare: si ripiega sulla pagina, che almeno
@@ -1111,11 +1116,19 @@ async function recuperaPerNome(opzioni: {
       // duplicare, e lasciarlo li' vuol dire non avere l'analisi per sempre.
       // Una volta riscritto e' nel formato giusto e il confronto torna a
       // valere.
+      // ANCHE L'AUDIO VA GUARDATO, non solo la trascrizione. Fino al 29 dicembre
+      // 2026 questo controllo si fermava alla trascrizione: se quella era
+      // giusta e scaricabile si saltava il contatto, e l'audio restava quello
+      // che c'era - cioe' l'indirizzo firmato dal CDN, che scade in pochi
+      // giorni. Lanciando il giro subito dopo aver cambiato il formato
+      // dell'audio, infatti, il risultato era 9 abbinate e 0 scritte: la
+      // correzione non sarebbe mai arrivata su nessun contatto.
       const gia = appuntamentoDi(attuale.link_trascrizione_fireflies);
       if (
         Number.isFinite(gia) &&
         Math.abs(gia - x.riunione.inizio) < TOLLERANZA_STESSA_CONSULENZA &&
-        eScaricabile(attuale.link_trascrizione_fireflies)
+        eScaricabile(attuale.link_trascrizione_fireflies) &&
+        eAudioNostro(attuale.link_audio_fireflies)
       ) {
         invariati++;
         continue;
